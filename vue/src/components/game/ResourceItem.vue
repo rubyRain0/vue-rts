@@ -25,6 +25,7 @@ import { ISO_ROTATION_DEG, ISO_SCALE_Y } from '@/config/game';
 import {
   RESOURCE_SPRITE_FILES,
   RESOURCE_SPRITES,
+  RESOURCE_DEPLETION,
   resourceStage
 } from '@/config/resourceAssets';
 
@@ -64,26 +65,49 @@ const ratio = computed(() => {
 
 const settings = computed(() => RESOURCE_SPRITES[props.resource.type] ?? {});
 
+// Стадия истощения объекта: full, half или low
+const stage = computed(() => resourceStage(ratio.value));
+
 // Спрайт текущей стадии истощения
 const spriteUrl = computed(() => {
   const byStage = RESOURCE_SPRITE_FILES[props.resource.type];
   if (!byStage) return null;
 
   return (
-    byStage[resourceStage(ratio.value)] ??
+    byStage[stage.value] ??
     byStage.full ??
     Object.values(byStage)[0] ??
     null
   );
 });
 
-// Мир повёрнут на 45 градусов и сжат по Y: спрайт разворачиваем обратно,
-// чтобы он смотрел в экран и не был сплющен
-const billboardStyle = {
-  transform: `rotate(${-ISO_ROTATION_DEG}deg) scale(1, ${1 / ISO_SCALE_Y})`
-};
+// Выработанность объекта: 0 - полный, 1 - пустой.
+// Готовые спрайты стадий уже показывают истощение, процедурное уменьшение
+// включается только когда таких спрайтов нет.
+const depletion = computed(() => {
+  const byStage = RESOURCE_SPRITE_FILES[props.resource.type];
+  const hasStageArt = Boolean(byStage?.[stage.value]);
+  const value = hasStageArt ? 0 : 1 - ratio.value;
+
+  return {
+    scale: 1 - (settings.value.deplete ?? RESOURCE_DEPLETION.scale) * value,
+    fade: value,
+  };
+});
 
 const percent = (value) => Math.round(value * 1000) / 10;
+
+const anchorPercent = computed(() => percent(settings.value.anchorY ?? 1));
+
+// Мир повёрнут на 45 градусов и сжат по Y: спрайт разворачиваем обратно,
+// чтобы он смотрел в экран и не был сплющен.
+// Выработанный объект при этом бледнее и темнее свежего
+const billboardStyle = computed(() => ({
+  transform: `rotate(${-ISO_ROTATION_DEG}deg) scale(1, ${1 / ISO_SCALE_Y})`,
+  filter:
+    `saturate(${(1 - RESOURCE_DEPLETION.desaturate * depletion.value.fade).toFixed(2)}) ` +
+    `brightness(${(1 - RESOURCE_DEPLETION.darken * depletion.value.fade).toFixed(2)})`,
+}));
 
 const spriteStyle = computed(() => {
   const sprite = settings.value;
@@ -91,8 +115,12 @@ const spriteStyle = computed(() => {
 
   const result = {
     width: `${size.value * (sprite.scale ?? 1.4)}px`,
-    // anchorY - точка холста, которая встаёт в центр пятна: земля под объектом
-    transform: `translate(-50%, -${percent(sprite.anchorY ?? 1)}%)`
+    // anchorY - точка холста, которая встаёт в центр пятна: земля под объектом.
+    // Уменьшение идёт вокруг этой точки, поэтому объект «садится» на землю
+    transform:
+      `translate(-50%, -${anchorPercent.value}%) ` +
+      `scale(${depletion.value.scale.toFixed(3)})`,
+    transformOrigin: `50% ${anchorPercent.value}%`,
   };
 
   // Кликабелен только рисунок, прозрачные поля холста клики не ловят

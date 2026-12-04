@@ -28,6 +28,8 @@ export const CAMERA_SPEED = 1650;
 
 export const UNIT_RADIUS = 14;
 export const ATTACK_RANGE = UNIT_RADIUS * 2 + 12;
+// Добыча: с какой дистанции рабочий достаёт объект ресурсов и склад
+export const GATHER_RANGE = ATTACK_RANGE;
 export const UNIT_SPEED = 150;
 export const EDGE_PADDING = 8;
 
@@ -112,12 +114,13 @@ export const BUILDING_TYPES = [
   },
 ];
 
-// Виды ресурсов: id - ключ запаса на складе, label - название ресурса
+// Виды ресурсов: id - ключ запаса на складе, label - название ресурса,
+// color - цвет метки груза в руках рабочего
 export const RESOURCE_KINDS = [
-  { id: "wood", label: "Дерево" },
-  { id: "stone", label: "Камень" },
-  { id: "ore", label: "Руда" },
-  { id: "gold", label: "Золото" },
+  { id: "wood", label: "Дерево", color: "#8d5a2b" },
+  { id: "stone", label: "Камень", color: "#9aa3a8" },
+  { id: "ore", label: "Руда", color: "#cf6a3c" },
+  { id: "gold", label: "Золото", color: "#d9b23c" },
 ];
 
 // Объекты с ресурсами на карте: лес, камень, руда, золото.
@@ -187,6 +190,7 @@ export const EVENT_TYPE = {
   SELECT_BUILDING: "SELECT_BUILDING",
   SELECT_RESOURCE: "SELECT_RESOURCE",
   SPAWN_UNIT: "SPAWN_UNIT",
+  GATHER_RESOURCE: "GATHER_RESOURCE",
 };
 
 // Слои отрисовки

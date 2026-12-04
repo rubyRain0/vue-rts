@@ -3,7 +3,7 @@ import { BUILDING_TYPES } from "@/config/game";
 
 let nextEventId = 1;
 
-const findTargetAtPosition = (world, units, buildings) => {
+const findTargetAtPosition = (world, units, buildings, resources) => {
   const unit = units.find((u) => {
     const distance = Math.hypot(
       u.position.x - world.x,
@@ -27,10 +27,26 @@ const findTargetAtPosition = (world, units, buildings) => {
 
   if (building) return { ...building, targetType: "building" };
 
+  // Объекты с ресурсами — цель для добычи рабочих
+  const resource = resources.find((r) => {
+    const width = r.width ?? r.size;
+    const height = r.height ?? r.size;
+
+    return (
+      Math.abs(world.x - r.position.x) <= width / 2 &&
+      Math.abs(world.y - r.position.y) <= height / 2
+    );
+  });
+
+  if (resource) return { ...resource, targetType: "resource" };
+
   return null;
 };
 
 const canAttackTarget = (unit, target) => {
+  // Объекты с ресурсами не атакуются: на них работают рабочие
+  if (target.targetType === "resource") return false;
+
   if (unit.group === target.group) return false;
 
   const targetMovementType =
@@ -84,6 +100,7 @@ export default {
             EVENT_TYPE.MOVE_UNITS,
             EVENT_TYPE.BUILD_BUILDING,
             EVENT_TYPE.SPAWN_UNIT,
+            EVENT_TYPE.GATHER_RESOURCE,
           ].includes(event.type)
         ) {
           return;
@@ -124,6 +141,18 @@ export default {
           commit(
             "map/SET_ATTACK_TARGET",
             { unitIds, targetId, targetType },
+            { root: true },
+          );
+
+          return;
+        }
+
+        if (event.type === EVENT_TYPE.GATHER_RESOURCE) {
+          const { unitIds, resourceId } = event.payload;
+
+          commit(
+            "map/SET_GATHER_TARGET",
+            { unitIds, resourceId },
             { root: true },
           );
 
@@ -328,7 +357,26 @@ export default {
         target,
         rootState.map.units,
         rootState.map.buildings,
+        rootState.map.resources,
       );
+
+      // ПКМ по объекту с ресурсами: рабочие из выделения начинают добычу
+      if (targetObject && targetObject.targetType === "resource") {
+        const gatherers = rootState.map.units.filter(
+          (unit) => unitIds.includes(unit.id) && unit.gatherer,
+        );
+
+        if (gatherers.length > 0) {
+          dispatch("pushEvent", {
+            type: EVENT_TYPE.GATHER_RESOURCE,
+            payload: {
+              unitIds: gatherers.map((unit) => unit.id),
+              resourceId: targetObject.id,
+            },
+          });
+          return;
+        }
+      }
 
       if (targetObject) {
         const compatibleUnits = rootState.map.units.filter(

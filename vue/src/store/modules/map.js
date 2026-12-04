@@ -2,6 +2,7 @@ import {
   UNIT_STATS,
   UNIT_RADIUS,
   ATTACK_RANGE,
+  GATHER_RANGE,
   UNIT_TYPES,
   MAP_SIZE,
   EDGE_PADDING,
@@ -27,6 +28,12 @@ const clamp = (v) => Math.max(-LIMIT, Math.min(LIMIT, v));
 const REPATH_DELAY = 0.4;
 // Минимальная дистанция между центрами юнитов: юниты не должны слипаться
 const UNIT_MIN_DISTANCE = UNIT_RADIUS * 2 + 2;
+// Сколько путей разрешено посчитать за кадр
+const PATH_REQUESTS_PER_FRAME = 2;
+// Сколько секунд без прогресса означают, что юнит застрял
+const STUCK_TIMEOUT = 1.2;
+// Сколько раз можно перепроложить путь к цели, прежде чем отменить приказ
+const STUCK_ATTEMPTS = 3;
 
 const buildingType = (type) => BUILDING_TYPES.find((b) => b.type === type);
 
@@ -51,8 +58,26 @@ const unit = (
   attackTarget: null,
   attackSlot: null,
   attackTimer: 0,
+  // Добыча: объект, на котором работает рабочий, занятая сторона объекта,
+  // накопленное время до следующей единицы и груз в руках
+  gatherTarget: null,
+  gatherSlot: null,
+  gatherTimer: 0,
+  gatherDepotId: null,
+  gatherDepotSlot: null,
+  carryKind: null,
+  carryAmount: 0,
+  // Ручная отправка на склад с неполным грузом
+  forceDeliver: false,
   // Задержка перед повторным поиском пути к цели атаки
   repathTimer: 0,
+  // Путь по приказу считается в бюджете кадра, а не в момент приказа
+  pathPending: false,
+  // Слежение за прогрессом: если юнит не двигается, приказ снимается
+  moveTimer: 0,
+  waypointIndex: -1,
+  waypointDistance: 0,
+  stuckCount: 0,
   group,
   movementType,
   ...UNIT_STATS,
@@ -234,41 +259,93 @@ const pushUnit = (unit, dx, dy, buildings) => {
   unit.position.y = nextY;
 };
 
-// Юниты не должны слипаться в одну точку: пересекающиеся пары расталкиваются
+// Юнит занят делом (идёт, атакует или добывает): его не должны тормозить стоящие
+const isBusy = (u) => Boolean(u.target || u.attackTarget || u.gatherTarget);
+
+// Расталкивание пары: расходится в основном тот, кто стоит без дела,
+// поэтому идущий отряд не дёргается
+const separatePair = (a, b, buildings) => {
+  // Наземные и водные юниты не пересекаются: мост проходит над водой
+  if (a.movementType !== b.movementType) return;
+
+  let dx = b.position.x - a.position.x;
+  let dy = b.position.y - a.position.y;
+  let distance = Math.hypot(dx, dy);
+
+  if (distance >= UNIT_MIN_DISTANCE) return;
+
+  if (distance < 0.0001) {
+    // Центры совпали — расходимся в стабильном для пары направлении
+    const angle = (((a.id * 37 + b.id * 91) % 360) * Math.PI) / 180;
+
+    dx = Math.cos(angle);
+    dy = Math.sin(angle);
+    distance = 1;
+  }
+
+  // Перекрытие снимаем за один шаг: иначе пары «дрожат» несколько кадров
+  const overlap = UNIT_MIN_DISTANCE - distance;
+  const pushX = (dx / distance) * overlap;
+  const pushY = (dy / distance) * overlap;
+
+  const aBusy = isBusy(a);
+  const bBusy = isBusy(b);
+
+  if (aBusy && !bBusy) {
+    pushUnit(b, pushX, pushY, buildings);
+    return;
+  }
+
+  if (bBusy && !aBusy) {
+    pushUnit(a, -pushX, -pushY, buildings);
+    return;
+  }
+
+  pushUnit(a, -pushX / 2, -pushY / 2, buildings);
+  pushUnit(b, pushX / 2, pushY / 2, buildings);
+};
+
+// Юниты не должны слипаться в одну точку.
+// Пары ищем по сетке окрестностей, а не полным перебором всех со всеми
 const separateUnits = (units, buildings) => {
+  const CELL_SIZE = UNIT_MIN_DISTANCE;
+  const keyOf = (column, row, movementType) =>
+    `${column}:${row}:${movementType}`;
+
   for (let iteration = 0; iteration < 2; iteration++) {
-    for (let i = 0; i < units.length; i++) {
-      const a = units[i];
+    const buckets = new Map();
 
-      for (let j = i + 1; j < units.length; j++) {
-        const b = units[j];
+    units.forEach((u) => {
+      const key = keyOf(
+        Math.floor(u.position.x / CELL_SIZE),
+        Math.floor(u.position.y / CELL_SIZE),
+        u.movementType,
+      );
 
-        // Наземные и водные юниты не пересекаются: мост проходит над водой
-        if (a.movementType !== b.movementType) continue;
+      const bucket = buckets.get(key);
 
-        let dx = b.position.x - a.position.x;
-        let dy = b.position.y - a.position.y;
-        let distance = Math.hypot(dx, dy);
+      if (bucket) bucket.push(u);
+      else buckets.set(key, [u]);
+    });
 
-        if (distance >= UNIT_MIN_DISTANCE) continue;
+    units.forEach((a) => {
+      const column = Math.floor(a.position.x / CELL_SIZE);
+      const row = Math.floor(a.position.y / CELL_SIZE);
 
-        if (distance < 0.001) {
-          // Центры совпали — расходимся в стабильном для пары направлении
-          const angle = (((a.id * 37 + b.id * 91) % 360) * Math.PI) / 180;
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dy = -1; dy <= 1; dy++) {
+          const bucket = buckets.get(keyOf(column + dx, row + dy, a.movementType));
+          if (!bucket) continue;
 
-          dx = Math.cos(angle);
-          dy = Math.sin(angle);
-          distance = 1;
+          bucket.forEach((b) => {
+            // Пару обрабатываем один раз: со стороны юнита с меньшим id
+            if (b.id <= a.id) return;
+
+            separatePair(a, b, buildings);
+          });
         }
-
-        const overlap = (UNIT_MIN_DISTANCE - distance) / 2;
-        const pushX = (dx / distance) * overlap;
-        const pushY = (dy / distance) * overlap;
-
-        pushUnit(a, -pushX, -pushY, buildings);
-        pushUnit(b, pushX, pushY, buildings);
       }
-    }
+    });
   }
 };
 
@@ -284,6 +361,132 @@ const attackSlotsOf = (units, targetId, excludeId) =>
         other.attackSlot !== undefined,
     )
     .map((other) => other.attackSlot);
+
+// Габариты цели на земле: юнит — круг, объект — прямоугольник
+const targetWidthOf = (target, targetType) =>
+  targetType === "unit" ? UNIT_RADIUS * 2 : (target.width ?? target.size);
+
+const targetHeightOf = (target, targetType) =>
+  targetType === "unit" ? UNIT_RADIUS * 2 : (target.height ?? target.size);
+
+// Расстояние от юнита до прямоугольника цели
+const distanceToObject = (position, target, targetType) => {
+  const dx = Math.max(
+    Math.abs(position.x - target.position.x) -
+      targetWidthOf(target, targetType) / 2,
+    0,
+  );
+
+  const dy = Math.max(
+    Math.abs(position.y - target.position.y) -
+      targetHeightOf(target, targetType) / 2,
+    0,
+  );
+
+  return Math.hypot(dx, dy);
+};
+
+// Объект добычи рабочего и фаза рейса:
+// deliver - груз полон, объект выработан или рабочий отправлен на склад вручную
+const gatherPhaseOf = (state, u) => {
+  const resource = u.gatherTarget
+    ? (state.resources.find((item) => item.id === u.gatherTarget.id) ?? null)
+    : null;
+
+  const deliver =
+    u.forceDeliver ||
+    u.carryAmount >= u.carryCapacity ||
+    !resource ||
+    resource.amount <= 0;
+
+  return { resource, deliver };
+};
+
+// Склад, куда рабочий относит добычу: склад своей группы,
+// сначала те, где ещё есть свободное место
+const findGatherDepot = (state, u) => {
+  const depots = state.buildings.filter((b) => b.storage && b.group === u.group);
+
+  if (depots.length === 0) return null;
+
+  const distanceOf = (b) => distanceToObject(u.position, b, "building");
+  const sorted = [...depots].sort((a, b) => distanceOf(a) - distanceOf(b));
+
+  return (
+    sorted.find((b) => storedTotal(b) < (b.capacity ?? 0)) ?? sorted[0] ?? null
+  );
+};
+
+// Путь к объекту добычи или к складу: рабочие занимают разные стороны объекта
+const plotGatherPath = (u, target, targetType, obstacles, state) => {
+  // Сторона у ресурса и сторона у склада запоминаются раздельно
+  const slotField =
+    targetType === "resource" ? "gatherSlot" : "gatherDepotSlot";
+
+  const partners = state.units.filter((other) => {
+    if (other.id === u.id || !other.gatherer) return false;
+
+    return targetType === "resource"
+      ? other.gatherTarget?.id === target.id
+      : other.gatherDepotId === target.id;
+  });
+
+  const { path, slot } = buildAttackPath(
+    u.position,
+    target,
+    obstacles,
+    u.movementType,
+    targetType,
+    {
+      slots: Math.max(ATTACK_SLOTS, partners.length + 1),
+      occupied: partners
+        .map((other) => other[slotField])
+        .filter((value) => value !== null && value !== undefined),
+    },
+  );
+
+  u.path = path;
+  u.pathIndex = 0;
+  u[slotField] = slot;
+  u.target = path.length > 0 ? path[path.length - 1] : null;
+  // Объект недостижим — не ищем путь заново каждый кадр
+  u.repathTimer = path.length > 0 ? 0 : REPATH_DELAY;
+};
+
+// Сброс задания добычи: рабочий снова свободен
+const clearGather = (u) => {
+  u.gatherTarget = null;
+  u.gatherSlot = null;
+  u.gatherTimer = 0;
+  u.gatherDepotId = null;
+  u.gatherDepotSlot = null;
+  u.carryKind = null;
+  u.carryAmount = 0;
+  u.forceDeliver = false;
+};
+
+// Приказ идти или атаковать отменяет рейс, набранный груз остаётся у рабочего
+const stopGather = (u) => {
+  if (!u.gatherTarget && !u.forceDeliver) return;
+
+  u.gatherTarget = null;
+  u.gatherSlot = null;
+  u.gatherTimer = 0;
+  u.gatherDepotId = null;
+  u.gatherDepotSlot = null;
+  u.forceDeliver = false;
+};
+
+// Текущее занятие рабочего для панели характеристик
+const gatherTaskLabel = (state, u) => {
+  if (!u.gatherTarget) return "Нет";
+
+  const { resource, deliver } = gatherPhaseOf(state, u);
+
+  if (deliver) return u.carryAmount > 0 ? "Несёт на склад" : "Нет";
+
+  return `Добывает: ${resource.label}`;
+};
 
 const findSpawnPosition = (building, buildings, units) => {
   const half = building.size / 2;
@@ -379,7 +582,11 @@ export default {
         ...(u.gatherer
           ? [
               { label: "Добыча", value: `${u.gatherRate}/с` },
-              { label: "Груз", value: `${u.carryCapacity} ед.` },
+              {
+                label: "Груз",
+                value: `${u.carryAmount} / ${u.carryCapacity}`,
+              },
+              { label: "Задание", value: gatherTaskLabel(state, u) },
             ]
           : []),
       ]);
@@ -437,6 +644,13 @@ export default {
           ? Math.round(average((u) => u.gatherRate) * 10) / 10
           : 0,
         carryCapacity: gathererOnly ? average((u) => u.carryCapacity) : 0,
+        // Сколько ресурсов рабочие держат в руках и сколько уже занято работой
+        carryAmount: gathererOnly
+          ? units.reduce((sum, u) => sum + (u.carryAmount ?? 0), 0)
+          : 0,
+        working: gathererOnly
+          ? units.filter((u) => u.gatherTarget).length
+          : 0,
       };
     },
 
@@ -470,11 +684,24 @@ export default {
       const r = state.resources.find((item) => item.id === resourceId);
       if (!r) return null;
 
+      // Сколько рабочих уже занято этим объектом
+      const workers = state.units.filter(
+        (u) => u.gatherTarget?.id === r.id,
+      ).length;
+
       return [
         { label: "Объект", value: r.label },
         { label: "Ресурс", value: resourceKindById(r.yields).label },
         { label: "Остаток", value: `${r.amount} / ${r.maxAmount}` },
+        ...(workers > 0 ? [{ label: "Рабочих", value: workers }] : []),
       ];
+    },
+
+    // Занятие рабочего: добывает объект или несёт груз на склад
+    getGatherTask: (state) => (unitId) => {
+      const unit = state.units.find((item) => item.id === unitId);
+
+      return unit ? gatherTaskLabel(state, unit) : "Нет";
     },
 
     canPlace: (state) => (world, type) => {
@@ -646,6 +873,9 @@ export default {
         const u = state.units.find((unit) => unit.id === id);
         if (!u) return;
 
+        // Атака отменяет рейс за добычей
+        stopGather(u);
+
         u.attackTarget = { id: targetId, type: targetType };
         u.attackTimer = 0;
         // Сторона цели будет выбрана при первом поиске пути с учётом занятых сторон
@@ -656,6 +886,59 @@ export default {
         u.pathIndex = 0;
         u.targetQueue = [];
       });
+    },
+
+    // Задание добычи: рабочий работает на объекте с ресурсами
+    SET_GATHER_TARGET: (state, { unitIds, resourceId }) => {
+      const resource =
+        state.resources.find((item) => item.id === resourceId) ?? null;
+
+      unitIds.forEach((id) => {
+        const u = state.units.find((unit) => unit.id === id);
+        // Добывать умеют только рабочие
+        if (!u || !u.gatherer) return;
+
+        // Груз другого вида не смешиваем: перед новым заданием он сбрасывается
+        if (u.carryKind && u.carryKind !== resource?.yields) {
+          u.carryKind = null;
+          u.carryAmount = 0;
+        }
+
+        u.gatherTarget = { id: resourceId };
+        u.gatherSlot = null;
+        u.gatherTimer = 0;
+        u.gatherDepotId = null;
+        u.gatherDepotSlot = null;
+        u.forceDeliver = false;
+        u.attackTarget = null;
+        u.attackTimer = 0;
+        u.attackSlot = null;
+        u.repathTimer = 0;
+        u.target = null;
+        u.path = [];
+        u.pathIndex = 0;
+        u.targetQueue = [];
+      });
+    },
+
+    // Добыча: остаток в объекте уменьшается, выработанный объект исчезает
+    HARVEST_RESOURCE: (state, { id, amount }) => {
+      const resource = state.resources.find((item) => item.id === id);
+      if (!resource) return;
+
+      resource.amount = Math.max(0, resource.amount - amount);
+
+      if (resource.amount <= 0) {
+        state.resources = state.resources.filter((item) => item.id !== id);
+      }
+    },
+
+    // Разгрузка: запас склада пополняется видом ресурса из рук рабочего
+    DEPOSIT_RESOURCE: (state, { buildingId, kind, amount }) => {
+      const building = state.buildings.find((item) => item.id === buildingId);
+      if (!building || !building.storage) return;
+
+      building.stock[kind] = (building.stock[kind] ?? 0) + amount;
     },
 
     APPLY_DAMAGE: (state, { id, amount, time }) => {
@@ -702,10 +985,14 @@ export default {
         u.path = [];
         u.pathIndex = 0;
         u.targetQueue = [];
+        u.pathPending = false;
+        u.moveTimer = 0;
         return;
       }
       u.attackTarget = null;
       u.attackTimer = 0;
+      // Приказ идти отменяет рейс за добычей
+      stopGather(u);
       let t = { x: clamp(target.x), y: clamp(target.y) };
       const obstacles = collectObstacles(state);
 
@@ -717,19 +1004,19 @@ export default {
 
       u.target = t;
       u.targetQueue = [];
-      u.path = buildPath(
-        u.position,
-        t,
-        obstacles,
-        UNIT_RADIUS,
-        u.movementType,
-      );
+      u.path = [];
       u.pathIndex = 0;
+      // Путь посчитается в кадре симуляции
+      u.pathPending = true;
+      u.moveTimer = 0;
+      u.waypointIndex = -1;
     },
 
     ADD_TARGET_TO_QUEUE: (state, { id, target }) => {
       const u = state.units.find((u) => u.id === id);
       if (!u) return;
+      // Точка маршрута тоже отменяет рейс за добычей
+      stopGather(u);
       let t = { x: clamp(target.x), y: clamp(target.y) };
       const obstacles = collectObstacles(state);
 
@@ -741,17 +1028,14 @@ export default {
 
       u.targetQueue.push(t);
 
+      // Путь к первой точке маршрута считается в кадре симуляции
       if (!u.target || u.pathIndex >= u.path.length) {
-        const nextTarget = u.targetQueue.shift();
-        u.target = nextTarget;
-        u.path = buildPath(
-          u.position,
-          nextTarget,
-          obstacles,
-          UNIT_RADIUS,
-          u.movementType,
-        );
+        u.target = u.targetQueue.shift();
+        u.path = [];
         u.pathIndex = 0;
+        u.pathPending = true;
+        u.moveTimer = 0;
+        u.waypointIndex = -1;
       }
     },
 
@@ -921,6 +1205,8 @@ export default {
       const R = UNIT_RADIUS;
       // Препятствия кадра: постройки и объекты ресурсов
       const B = collectObstacles(state);
+      // Бюджет поиска путей на кадр: массовый приказ не подвешивает игру
+      let pathBudget = PATH_REQUESTS_PER_FRAME;
 
       const getAttackTarget = (u) => {
         if (!u.attackTarget) return null;
@@ -937,6 +1223,135 @@ export default {
       state.units.forEach((u) => {
         // Отсчёт задержки перед повторным поиском пути
         u.repathTimer = Math.max(0, (u.repathTimer || 0) - dt);
+
+        // Путь по приказу считается с бюджетом на кадр
+        if (u.pathPending) {
+          if (pathBudget <= 0) return;
+
+          pathBudget -= 1;
+          u.pathPending = false;
+          u.path = u.target
+            ? buildPath(u.position, u.target, B, UNIT_RADIUS, u.movementType)
+            : [];
+          u.pathIndex = 0;
+          u.moveTimer = 0;
+          u.waypointIndex = -1;
+
+          // Путь не нашёлся: цель недостижима, приказ снимаем
+          if (u.path.length === 0) {
+            u.target = null;
+            u.targetQueue = [];
+            return;
+          }
+        }
+
+        // Добыча: рабочий идёт к объекту, копает и относит груз на склад
+        if (u.gatherer && (u.gatherTarget || u.forceDeliver)) {
+          const { resource, deliver } = gatherPhaseOf(state, u);
+
+          if (deliver) {
+            // Нечего нести: объект выработан, рабочий освобождается
+            if (u.carryAmount <= 0) {
+              clearGather(u);
+              return;
+            }
+
+            const depot = findGatherDepot(state, u);
+
+            // Склада нет - рабочий ждёт на месте с грузом
+            if (!depot) {
+              u.path = [];
+              u.pathIndex = 0;
+              u.target = null;
+              return;
+            }
+
+            // Смена склада: сторона у склада и путь пересчитываются заново
+            if (u.gatherDepotId !== depot.id) {
+              u.gatherDepotId = depot.id;
+              u.gatherDepotSlot = null;
+              u.repathTimer = 0;
+              u.path = [];
+              u.pathIndex = 0;
+              u.target = null;
+            }
+
+            if (
+              distanceToObject(u.position, depot, "building") <= GATHER_RANGE
+            ) {
+              // Разгружаемся: склад принимает столько, сколько в нём есть места
+              const free = (depot.capacity ?? 0) - storedTotal(depot);
+              const accepted = Math.max(0, Math.min(u.carryAmount, free));
+
+              if (accepted > 0) {
+                commit("DEPOSIT_RESOURCE", {
+                  buildingId: depot.id,
+                  kind: u.carryKind,
+                  amount: accepted,
+                });
+
+                u.carryAmount -= accepted;
+              }
+
+              // Груз сдан: возвращаемся к объекту, пока в нём что-то осталось
+              if (u.carryAmount <= 0) {
+                u.carryKind = null;
+                u.forceDeliver = false;
+                u.gatherDepotId = null;
+                u.gatherDepotSlot = null;
+                u.gatherTimer = 0;
+                u.path = [];
+                u.pathIndex = 0;
+                u.target = null;
+
+                if (!resource || resource.amount <= 0) clearGather(u);
+              }
+
+              return;
+            }
+
+            // Идём к складу - дальше работает общий код движения
+            if (!u.target || !u.path || u.path.length === 0) {
+              plotGatherPath(u, depot, "building", B, state);
+            }
+          } else if (
+            distanceToObject(u.position, resource, "resource") <= GATHER_RANGE
+          ) {
+            // На месте у объекта: рабочий стоит и добывает
+            u.path = [];
+            u.pathIndex = 0;
+            u.target = null;
+
+            const interval = 1 / Math.max(0.1, u.gatherRate || 1);
+            u.gatherTimer += dt;
+
+            // Накопленное время даёт по одной единице ресурса
+            while (
+              u.gatherTimer >= interval &&
+              resource.amount > 0 &&
+              u.carryAmount < u.carryCapacity
+            ) {
+              const take = Math.min(
+                1,
+                resource.amount,
+                u.carryCapacity - u.carryAmount,
+              );
+
+              commit("HARVEST_RESOURCE", { id: resource.id, amount: take });
+
+              u.carryAmount += take;
+              u.carryKind = resource.yields;
+              u.gatherTimer -= interval;
+            }
+
+            if (u.carryAmount >= u.carryCapacity) u.gatherTimer = 0;
+
+            return;
+          } else if (!u.target || !u.path || u.path.length === 0) {
+            // Ещё не дошли до объекта — держим путь к нему
+            plotGatherPath(u, resource, "resource", B, state);
+          }
+        }
 
         if (u.attackTarget) {
           const target = getAttackTarget(u);
@@ -1064,27 +1479,80 @@ export default {
           }
         }
 
+        // Следим за прогрессом: юнит должен приближаться к очередной точке
+        const waypoint = u.path[u.pathIndex];
+
+        if (waypoint) {
+          const distance = Math.hypot(
+            waypoint.x - u.position.x,
+            waypoint.y - u.position.y,
+          );
+
+          const waypointChanged = u.waypointIndex !== u.pathIndex;
+          const progressed =
+            waypointChanged || distance < u.waypointDistance - 0.2;
+
+          u.waypointIndex = u.pathIndex;
+          u.waypointDistance = distance;
+
+          // Дошли до следующей точки пути - юнит действительно двигается
+          if (waypointChanged && u.pathIndex > 0) u.stuckCount = 0;
+
+          u.moveTimer = progressed ? 0 : u.moveTimer + dt;
+        }
+
+        // Застрял: путь не продвигается. Пробуем перепроложить маршрут,
+        // а когда попытки кончились - снимаем приказ совсем
+        if (u.moveTimer > STUCK_TIMEOUT) {
+          u.moveTimer = 0;
+          u.waypointIndex = -1;
+          u.path = [];
+          u.pathIndex = 0;
+          u.stuckCount += 1;
+
+          if (u.stuckCount < STUCK_ATTEMPTS && u.target) {
+            u.pathPending = true;
+            return;
+          }
+
+          u.stuckCount = 0;
+          u.pathPending = false;
+          u.target = null;
+          u.targetQueue = [];
+          u.attackTarget = null;
+          u.attackTimer = 0;
+          u.attackSlot = null;
+          stopGather(u);
+          return;
+        }
+
         if (u.pathIndex >= u.path.length) {
           if (u.targetQueue.length > 0) {
-            const nextTarget = u.targetQueue.shift();
-
-            u.path = buildPath(
-              u.position,
-              nextTarget,
-              B,
-              UNIT_RADIUS,
-              u.movementType,
-            );
-
+            // Следующую точку маршрута считаем в бюджете следующего кадра
+            u.target = u.targetQueue.shift();
+            u.path = [];
             u.pathIndex = 0;
-            u.target = nextTarget;
+            u.pathPending = true;
+            u.moveTimer = 0;
+            u.waypointIndex = -1;
           } else {
+            u.stuckCount = 0;
             commit("SET_TARGET", { id: u.id, target: null });
           }
         }
       });
 
       commit("REMOVE_DESTROYED");
+
+      // Выработанный объект мог быть выбран - снимаем выбор
+      const selectedResourceId = rootState.game.selectedResourceId;
+      const stillExists =
+        !selectedResourceId ||
+        state.resources.some((item) => item.id === selectedResourceId);
+
+      if (!stillExists) {
+        commit("game/SET_SELECTED_RESOURCE", null, { root: true });
+      }
 
       dispatch("checkGameResult");
 
@@ -1112,6 +1580,35 @@ export default {
       commit("ADD_UNIT", {
         position,
         group: building.group,
+      });
+    },
+
+    // Ручной приказ рабочим: отвезти на склад даже неполный груз.
+    // Задание добычи сохраняется: после разгрузки рабочий вернётся к объекту
+    sendToDepot: ({ state }, unitIds) => {
+      if (!Array.isArray(unitIds) || unitIds.length === 0) return;
+
+      unitIds.forEach((id) => {
+        const u = state.units.find((unit) => unit.id === id);
+
+        // Возить на склад умеют только рабочие и только если есть что везти
+        if (!u || !u.gatherer || u.carryAmount <= 0) return;
+
+        u.forceDeliver = true;
+        u.gatherDepotId = null;
+        u.gatherDepotSlot = null;
+        u.gatherTimer = 0;
+        u.attackTarget = null;
+        u.attackTimer = 0;
+        u.attackSlot = null;
+        u.repathTimer = 0;
+        u.path = [];
+        u.pathIndex = 0;
+        u.pathPending = false;
+        u.target = null;
+        u.targetQueue = [];
+        u.moveTimer = 0;
+        u.waypointIndex = -1;
       });
     },
 

@@ -128,7 +128,7 @@
       </div>
       <div class="game-viewport__row">
         <span class="game-viewport__key">ПКМ</span>
-        <span class="game-viewport__desc">Идти / атаковать</span>
+        <span class="game-viewport__desc">Идти / атаковать / добывать</span>
       </div>
       <div class="game-viewport__row">
         <span class="game-viewport__key">Shift + ПКМ</span>

@@ -4,18 +4,50 @@ import {
   TERRAIN_TYPES,
   MOVEMENT_TYPES,
   ATTACK_RANGE,
-} from '@/config/game';
-import { getTerrainAt } from '@/utils/terrain';
+} from "@/config/game";
+import { getTerrainAt } from "@/utils/terrain";
 
+// Шаг сетки поиска совпадает с радиусом юнита: клетка сетки - позиция центра юнита
 const CELL = UNIT_RADIUS;
 const GRID_LIMIT = Math.floor((MAP_SIZE / 2 - UNIT_RADIUS) / CELL);
+const GRID_N = GRID_LIMIT * 2 + 1;
+const GRID_CELLS = GRID_N * GRID_N;
+
+// Сколько узлов разрешено раскрыть одному поиску:
+// недостижимая или очень далёкая цель не подвешивает кадр
+const MAX_EXPANSIONS = 4000;
 
 // Сколько сторон цели может занять группа атакующих юнитов
 export const ATTACK_SLOTS = 8;
 // Минимальный шаг между точками вокруг цели, чтобы юниты не встали друг на друга
 const ATTACK_MIN_GAP = UNIT_RADIUS * 2 + 6;
 
-// Проверяем доступность местности для конкретного юнита
+// Стоимость шага по прямой и по диагонали
+const STEP_COST = 1;
+const DIAGONAL_COST = Math.SQRT2;
+
+const indexOf = (column, row) =>
+  (row + GRID_LIMIT) * GRID_N + (column + GRID_LIMIT);
+const columnOf = (index) => (index % GRID_N) - GRID_LIMIT;
+const rowOf = (index) => Math.floor(index / GRID_N) - GRID_LIMIT;
+
+// Карта воды считается один раз: местность в игре не меняется.
+// WATER[index] = 1 - клетка занята водой
+const WATER = (() => {
+  const mask = new Uint8Array(GRID_CELLS);
+
+  for (let row = -GRID_LIMIT; row <= GRID_LIMIT; row++) {
+    for (let column = -GRID_LIMIT; column <= GRID_LIMIT; column++) {
+      mask[indexOf(column, row)] =
+        getTerrainAt(column * CELL, row * CELL) === TERRAIN_TYPES.WATER
+          ? 1
+          : 0;
+    }
+  }
+
+  return mask;
+})();
+
 const canMoveOnTerrain = (x, y, movementType) => {
   const terrain = getTerrainAt(x, y);
 
@@ -26,42 +58,102 @@ const canMoveOnTerrain = (x, y, movementType) => {
   return terrain === TERRAIN_TYPES.LAND;
 };
 
-const cellBlocked = (cx, cy, buildings, movementType) => {
-  if (Math.abs(cx) > GRID_LIMIT || Math.abs(cy) > GRID_LIMIT) return true;
+// Сетка непроходимых клеток: препятствия «запекаются» один раз на кадр,
+// вместо перебора всех препятствий на каждом шаге поиска
+let cachedObstacles = null;
+let cachedGeometry = "";
+let cachedGrids = { land: null, water: null };
 
-  const wx = cx * CELL;
-  const wy = cy * CELL;
+const geometryOf = (obstacles) =>
+  obstacles
+    .map(
+      (obstacle) =>
+        `${obstacle.position.x},${obstacle.position.y},` +
+        `${obstacle.width ?? obstacle.size},${obstacle.height ?? obstacle.size}`,
+    )
+    .join(";");
 
-  if (!canMoveOnTerrain(wx, wy, movementType)) return true;
+const buildGrid = (obstacles, movementType) => {
+  const grid = new Uint8Array(GRID_CELLS);
+  const isWater = movementType === MOVEMENT_TYPES.WATER;
 
-  return buildings.some((b) => {
-    const width = b.width ?? b.size;
-    const height = b.height ?? b.size;
-
-    const halfWidth = width / 2 + UNIT_RADIUS;
-    const halfHeight = height / 2 + UNIT_RADIUS;
-
-    return (
-      wx >= b.position.x - halfWidth &&
-      wx <= b.position.x + halfWidth &&
-      wy >= b.position.y - halfHeight &&
-      wy <= b.position.y + halfHeight
-    );
-  });
-};
-
-const nearestFreeCell = (cx, cy, buildings, movementType) => {
-  if (!cellBlocked(cx, cy, buildings, movementType)) {
-    return { x: cx, y: cy };
+  for (let index = 0; index < GRID_CELLS; index++) {
+    if (WATER[index] !== (isWater ? 1 : 0)) grid[index] = 1;
   }
 
-  for (let r = 1; r <= 6; r++) {
-    for (let dx = -r; dx <= r; dx++) {
-      for (let dy = -r; dy <= r; dy++) {
-        if (Math.abs(dx) !== r && Math.abs(dy) !== r) continue;
+  obstacles.forEach((obstacle) => {
+    const halfWidth = (obstacle.width ?? obstacle.size) / 2 + UNIT_RADIUS;
+    const halfHeight = (obstacle.height ?? obstacle.size) / 2 + UNIT_RADIUS;
 
-        if (!cellBlocked(cx + dx, cy + dy, buildings, movementType)) {
-          return { x: cx + dx, y: cy + dy };
+    const fromColumn = Math.max(
+      -GRID_LIMIT,
+      Math.ceil((obstacle.position.x - halfWidth) / CELL),
+    );
+    const toColumn = Math.min(
+      GRID_LIMIT,
+      Math.floor((obstacle.position.x + halfWidth) / CELL),
+    );
+    const fromRow = Math.max(
+      -GRID_LIMIT,
+      Math.ceil((obstacle.position.y - halfHeight) / CELL),
+    );
+    const toRow = Math.min(
+      GRID_LIMIT,
+      Math.floor((obstacle.position.y + halfHeight) / CELL),
+    );
+
+    for (let row = fromRow; row <= toRow; row++) {
+      for (let column = fromColumn; column <= toColumn; column++) {
+        grid[indexOf(column, row)] = 1;
+      }
+    }
+  });
+
+  return grid;
+};
+
+const gridFor = (obstacles, movementType) => {
+  if (obstacles !== cachedObstacles) {
+    const geometry = geometryOf(obstacles);
+
+    // Геометрия изменилась (снесли постройку, выработали объект) - пересобираем
+    if (geometry !== cachedGeometry) cachedGrids = { land: null, water: null };
+
+    cachedGeometry = geometry;
+    cachedObstacles = obstacles;
+  }
+
+  const key = movementType === MOVEMENT_TYPES.WATER ? "water" : "land";
+
+  if (!cachedGrids[key]) cachedGrids[key] = buildGrid(obstacles, movementType);
+
+  return cachedGrids[key];
+};
+
+// Ближайшая проходимая клетка: юнит может стоять вплотную к препятствию
+const nearestFreeCell = (grid, startColumn, startRow) => {
+  const column = Math.max(-GRID_LIMIT, Math.min(GRID_LIMIT, startColumn));
+  const row = Math.max(-GRID_LIMIT, Math.min(GRID_LIMIT, startRow));
+
+  if (!grid[indexOf(column, row)]) return { column, row };
+
+  for (let radius = 1; radius <= 6; radius++) {
+    for (let dx = -radius; dx <= radius; dx++) {
+      for (let dy = -radius; dy <= radius; dy++) {
+        if (Math.abs(dx) !== radius && Math.abs(dy) !== radius) continue;
+
+        const nextColumn = column + dx;
+        const nextRow = row + dy;
+
+        if (
+          Math.abs(nextColumn) > GRID_LIMIT ||
+          Math.abs(nextRow) > GRID_LIMIT
+        ) {
+          continue;
+        }
+
+        if (!grid[indexOf(nextColumn, nextRow)]) {
+          return { column: nextColumn, row: nextRow };
         }
       }
     }
@@ -70,105 +162,241 @@ const nearestFreeCell = (cx, cy, buildings, movementType) => {
   return null;
 };
 
-const astar = (sx, sy, ex, ey, buildings, movementType) => {
-  const sc = nearestFreeCell(
-    Math.round(sx / CELL),
-    Math.round(sy / CELL),
-    buildings,
-    movementType
-  );
+// Двоичная куча приоритетов. Узлы хранятся по индексу клетки, а position
+// знает место узла в куче, поэтому повторные добавления не копятся
+const gScore = new Float64Array(GRID_CELLS);
+const cameFrom = new Int32Array(GRID_CELLS);
+const visited = new Uint8Array(GRID_CELLS);
+const heapPosition = new Int32Array(GRID_CELLS);
+const heapNode = new Int32Array(GRID_CELLS);
+const heapScore = new Float64Array(GRID_CELLS);
+let heapSize = 0;
 
-  const ec = nearestFreeCell(
-    Math.round(ex / CELL),
-    Math.round(ey / CELL),
-    buildings,
-    movementType
-  );
+const heapSwap = (a, b) => {
+  const node = heapNode[a];
+  const score = heapScore[a];
 
-  if (!sc || !ec) return null;
+  heapNode[a] = heapNode[b];
+  heapScore[a] = heapScore[b];
+  heapNode[b] = node;
+  heapScore[b] = score;
 
-  if (sc.x === ec.x && sc.y === ec.y) {
-    return [{ x: ex, y: ey }];
+  heapPosition[heapNode[a]] = a;
+  heapPosition[heapNode[b]] = b;
+};
+
+const heapPush = (node, score) => {
+  let index = heapPosition[node];
+
+  if (index === -1) {
+    index = heapSize++;
+    heapNode[index] = node;
+    heapPosition[node] = index;
   }
 
-  const key = (x, y) => x + ',' + y;
+  heapScore[index] = score;
 
-  const open = [{ x: sc.x, y: sc.y, f: 0 }];
-  const came = new Map();
-  const g = new Map([[key(sc.x, sc.y), 0]]);
+  while (index > 0) {
+    const parent = (index - 1) >> 1;
 
-  const dirs = [
-    [0, -1, 1],
-    [0, 1, 1],
-    [-1, 0, 1],
-    [1, 0, 1],
-    [-1, -1, 1.414],
-    [1, -1, 1.414],
-    [-1, 1, 1.414],
-    [1, 1, 1.414],
-  ];
+    if (heapScore[parent] <= heapScore[index]) break;
 
-  let iter = 0;
+    heapSwap(index, parent);
+    index = parent;
+  }
+};
 
-  while (open.length && iter < 20000) {
-    iter++;
+const heapPop = () => {
+  const top = heapNode[0];
+  heapPosition[top] = -1;
+  heapSize -= 1;
 
-    let bi = 0;
+  if (heapSize > 0) {
+    heapNode[0] = heapNode[heapSize];
+    heapScore[0] = heapScore[heapSize];
+    heapPosition[heapNode[0]] = 0;
 
-    for (let i = 1; i < open.length; i++) {
-      if (open[i].f < open[bi].f) bi = i;
-    }
+    let index = 0;
 
-    const cur = open.splice(bi, 1)[0];
+    for (;;) {
+      const left = index * 2 + 1;
+      const right = left + 1;
+      let smallest = index;
 
-    if (cur.x === ec.x && cur.y === ec.y) {
-      const raw = [];
-      let ck = key(cur.x, cur.y);
-      let node = { x: cur.x, y: cur.y };
-
-      while (came.has(ck)) {
-        raw.unshift({ x: node.x * CELL, y: node.y * CELL });
-
-        node = came.get(ck);
-        ck = key(node.x, node.y);
+      if (left < heapSize && heapScore[left] < heapScore[smallest]) {
+        smallest = left;
       }
 
-      raw.push({ x: ex, y: ey });
+      if (right < heapSize && heapScore[right] < heapScore[smallest]) {
+        smallest = right;
+      }
 
-      return raw;
+      if (smallest === index) break;
+
+      heapSwap(index, smallest);
+      index = smallest;
     }
+  }
 
-    for (const [dx, dy, cost] of dirs) {
-      const nx = cur.x + dx;
-      const ny = cur.y + dy;
+  return top;
+};
 
-      if (cellBlocked(nx, ny, buildings, movementType)) continue;
+const DIRECTIONS = [
+  [0, -1, STEP_COST],
+  [0, 1, STEP_COST],
+  [-1, 0, STEP_COST],
+  [1, 0, STEP_COST],
+  [-1, -1, DIAGONAL_COST],
+  [1, -1, DIAGONAL_COST],
+  [-1, 1, DIAGONAL_COST],
+  [1, 1, DIAGONAL_COST],
+];
+
+// Оценка остатка пути: диагональный шаг дороже прямого
+const heuristic = (fromColumn, fromRow, toColumn, toRow) => {
+  const dx = Math.abs(toColumn - fromColumn);
+  const dy = Math.abs(toRow - fromRow);
+
+  return (
+    STEP_COST * (dx + dy) +
+    (DIAGONAL_COST - 2 * STEP_COST) * Math.min(dx, dy)
+  );
+};
+
+const reconstruct = (goalIndex) => {
+  const cells = [];
+  let index = goalIndex;
+
+  while (index !== -1) {
+    cells.push({ column: columnOf(index), row: rowOf(index) });
+    index = cameFrom[index];
+  }
+
+  return cells.reverse();
+};
+
+// Поиск пути по сетке: A* с двоичной кучей и общим бюджетом раскрытия узлов
+const search = (grid, start, goal) => {
+  const startIndex = indexOf(start.column, start.row);
+  const goalIndex = indexOf(goal.column, goal.row);
+
+  if (startIndex === goalIndex) return [start];
+
+  gScore.fill(Infinity);
+  cameFrom.fill(-1);
+  visited.fill(0);
+  heapPosition.fill(-1);
+  heapSize = 0;
+
+  gScore[startIndex] = 0;
+  heapPush(
+    startIndex,
+    heuristic(start.column, start.row, goal.column, goal.row),
+  );
+
+  let expansions = 0;
+
+  while (heapSize > 0) {
+    const current = heapPop();
+
+    if (visited[current]) continue;
+    visited[current] = 1;
+
+    if (current === goalIndex) return reconstruct(current);
+
+    expansions += 1;
+    if (expansions > MAX_EXPANSIONS) return null;
+
+    const column = columnOf(current);
+    const row = rowOf(current);
+
+    for (let direction = 0; direction < DIRECTIONS.length; direction++) {
+      const [dx, dy, cost] = DIRECTIONS[direction];
+      const nextColumn = column + dx;
+      const nextRow = row + dy;
+
+      if (
+        Math.abs(nextColumn) > GRID_LIMIT ||
+        Math.abs(nextRow) > GRID_LIMIT
+      ) {
+        continue;
+      }
+
+      const nextIndex = indexOf(nextColumn, nextRow);
+
+      if (grid[nextIndex] === 1 || visited[nextIndex]) continue;
 
       // Не разрешаем проходить по диагонали через углы препятствий
       if (dx !== 0 && dy !== 0) {
         if (
-          cellBlocked(cur.x + dx, cur.y, buildings, movementType) ||
-          cellBlocked(cur.x, cur.y + dy, buildings, movementType)
+          grid[indexOf(column + dx, row)] === 1 ||
+          grid[indexOf(column, row + dy)] === 1
         ) {
           continue;
         }
       }
 
-      const nk = key(nx, ny);
-      const tg = g.get(key(cur.x, cur.y)) + cost;
+      const tentative = gScore[current] + cost;
 
-      if (tg < (g.has(nk) ? g.get(nk) : Infinity)) {
-        came.set(nk, { x: cur.x, y: cur.y });
-        g.set(nk, tg);
+      if (tentative >= gScore[nextIndex]) continue;
 
-        const h = Math.hypot(ec.x - nx, ec.y - ny);
-
-        open.push({ x: nx, y: ny, f: tg + h });
-      }
+      gScore[nextIndex] = tentative;
+      cameFrom[nextIndex] = current;
+      heapPush(
+        nextIndex,
+        tentative + heuristic(nextColumn, nextRow, goal.column, goal.row),
+      );
     }
   }
 
   return null;
+};
+
+// Прямая видимость по сетке: проверяем только клетки вдоль отрезка
+const hasLineOfSight = (grid, from, to) => {
+  const distance = Math.hypot(to.x - from.x, to.y - from.y);
+  const steps = Math.max(1, Math.ceil(distance / (CELL / 2)));
+
+  for (let step = 1; step <= steps; step++) {
+    const t = step / steps;
+    const column = Math.round((from.x + (to.x - from.x) * t) / CELL);
+    const row = Math.round((from.y + (to.y - from.y) * t) / CELL);
+
+    if (Math.abs(column) > GRID_LIMIT || Math.abs(row) > GRID_LIMIT) {
+      return false;
+    }
+
+    if (grid[indexOf(column, row)] === 1) return false;
+  }
+
+  return true;
+};
+
+const cellToWorld = (cell) => ({ x: cell.column * CELL, y: cell.row * CELL });
+
+const smoothPath = (start, cells, grid) => {
+  if (!cells || cells.length === 0) return [];
+
+  const points = [start, ...cells.map(cellToWorld)];
+  const result = [];
+
+  let anchor = 0;
+
+  while (anchor < points.length - 1) {
+    let far = anchor + 1;
+
+    for (let index = points.length - 1; index > anchor + 1; index--) {
+      if (hasLineOfSight(grid, points[anchor], points[index])) {
+        far = index;
+        break;
+      }
+    }
+
+    result.push(points[far]);
+    anchor = far;
+  }
+
+  return result;
 };
 
 const aabb = (b) => {
@@ -197,129 +425,70 @@ export const collidesWithBuildings = (x, y, r, buildings) => {
   });
 };
 
-const hasLineOfSight = (
-  x1,
-  y1,
-  x2,
-  y2,
-  buildings,
-  radius,
-  movementType
-) => {
-  const dist = Math.hypot(x2 - x1, y2 - y1);
-  const steps = Math.max(1, Math.ceil(dist / (radius / 2)));
-
-  for (let i = 1; i < steps; i++) {
-    const t = i / steps;
-
-    const x = x1 + (x2 - x1) * t;
-    const y = y1 + (y2 - y1) * t;
-
-    if (collidesWithBuildings(x, y, radius, buildings)) return false;
-    if (!canMoveOnTerrain(x, y, movementType)) return false;
-  }
-
-  return true;
-};
-
-const smoothPath = (start, raw, buildings, radius, movementType) => {
-  if (!raw || raw.length === 0) return [];
-
-  const points = [start, ...raw];
-  const result = [];
-
-  let anchor = 0;
-
-  while (anchor < points.length - 1) {
-    let far = anchor + 1;
-
-    for (let j = points.length - 1; j > anchor + 1; j--) {
-      if (
-        hasLineOfSight(
-          points[anchor].x,
-          points[anchor].y,
-          points[j].x,
-          points[j].y,
-          buildings,
-          radius,
-          movementType
-        )
-      ) {
-        far = j;
-        break;
-      }
-    }
-
-    result.push(points[far]);
-    anchor = far;
-  }
-
-  return result;
-};
-
 export const buildPath = (
   start,
   target,
-  buildings,
+  obstacles,
   radius = UNIT_RADIUS,
-  movementType = MOVEMENT_TYPES.LAND
+  movementType = MOVEMENT_TYPES.LAND,
 ) => {
-  if (!canMoveOnTerrain(target.x, target.y, movementType)) {
-    return [];
-  }
+  // Цель на недоступной местности - пути нет
+  if (!canMoveOnTerrain(target.x, target.y, movementType)) return [];
 
-  if (
-    hasLineOfSight(
-      start.x,
-      start.y,
-      target.x,
-      target.y,
-      buildings,
-      radius,
-      movementType
-    )
-  ) {
+  const grid = gridFor(obstacles, movementType);
+
+  // Прямая видимость: путь не нужен
+  if (hasLineOfSight(grid, start, target)) {
     return [{ x: target.x, y: target.y }];
   }
 
-  const raw = astar(
-    start.x,
-    start.y,
-    target.x,
-    target.y,
-    buildings,
-    movementType
+  const startCell = nearestFreeCell(
+    grid,
+    Math.round(start.x / CELL),
+    Math.round(start.y / CELL),
   );
 
-  if (!raw) return [];
+  const goalCell = nearestFreeCell(
+    grid,
+    Math.round(target.x / CELL),
+    Math.round(target.y / CELL),
+  );
 
-  return smoothPath(start, raw, buildings, radius, movementType);
+  if (!startCell || !goalCell) return [];
+
+  const cells = search(grid, startCell, goalCell);
+
+  if (!cells) return [];
+
+  return smoothPath(start, cells, grid);
 };
+
+// Точка на кольце вокруг цели: с неё юнит достаёт цель
+const slotPointOf = (target, halfWidth, halfHeight, angle) => ({
+  x: target.position.x + Math.cos(angle) * halfWidth,
+  y: target.position.y + Math.sin(angle) * halfHeight,
+});
 
 // Путь к цели атаки.
 // Вокруг цели строится кольцо из слотов (точек, откуда юнит достаёт цель),
 // каждый юнит занимает свою сторону: занятые слоты передаются в occupied.
-// Возвращает { path, slot }, где slot — занятая юнитом сторона цели.
+// Возвращает { path, slot }, где slot - занятая юнитом сторона цели.
 export const buildAttackPath = (
   start,
   target,
-  buildings,
+  obstacles,
   movementType,
   targetType,
-  options = {}
+  options = {},
 ) => {
   const requestedSlots = Math.max(1, Math.floor(options.slots ?? ATTACK_SLOTS));
   const occupied = options.occupied ?? [];
 
   const width =
-    targetType === "unit"
-      ? UNIT_RADIUS * 2
-      : target.width ?? target.size;
+    targetType === "unit" ? UNIT_RADIUS * 2 : (target.width ?? target.size);
 
   const height =
-    targetType === "unit"
-      ? UNIT_RADIUS * 2
-      : target.height ?? target.size;
+    targetType === "unit" ? UNIT_RADIUS * 2 : (target.height ?? target.size);
 
   // Кольцо точек вокруг цели строго на дистанции атаки:
   // дальше — юнит не достанет цель, ближе — упрётся в саму цель
@@ -334,7 +503,7 @@ export const buildAttackPath = (
   // Направление от цели на юнита: с этой стороны начинаем искать свободный слот
   const naturalAngle = Math.atan2(
     (start.y - target.position.y) / halfHeight,
-    (start.x - target.position.x) / halfWidth
+    (start.x - target.position.x) / halfWidth,
   );
 
   const slots = [];
@@ -348,8 +517,8 @@ export const buildAttackPath = (
       delta: Math.abs(
         Math.atan2(
           Math.sin(angle - naturalAngle),
-          Math.cos(angle - naturalAngle)
-        )
+          Math.cos(angle - naturalAngle),
+        ),
       ),
     });
   }
@@ -357,32 +526,60 @@ export const buildAttackPath = (
   // Ближайшие по направлению стороны цели проверяем первыми
   slots.sort((a, b) => a.delta - b.delta);
 
+  const grid = gridFor(obstacles, movementType);
+
+  const isBlocked = (point) => {
+    const column = Math.round(point.x / CELL);
+    const row = Math.round(point.y / CELL);
+
+    if (Math.abs(column) > GRID_LIMIT || Math.abs(row) > GRID_LIMIT) return true;
+
+    return grid[indexOf(column, row)] === 1;
+  };
+
   let fallback = null;
+  const needsSearch = [];
 
-  for (const candidate of slots) {
-    const point = {
-      x: target.position.x + Math.cos(candidate.angle) * halfWidth,
-      y: target.position.y + Math.sin(candidate.angle) * halfHeight,
-    };
+  // Первый проход - только по прямой видимости: полный поиск нужен редко
+  for (let index = 0; index < slots.length; index++) {
+    const candidate = slots[index];
+    const point = slotPointOf(target, halfWidth, halfHeight, candidate.angle);
 
-    const path = buildPath(
-      start,
-      point,
-      buildings,
-      UNIT_RADIUS,
-      movementType
-    );
+    if (isBlocked(point)) continue;
+
+    const free = !occupied.includes(candidate.slot);
+
+    if (hasLineOfSight(grid, start, point)) {
+      if (free) {
+        return { path: [{ x: point.x, y: point.y }], slot: candidate.slot };
+      }
+
+      // Сторона занята, но дойти можно по прямой - это запасной вариант
+      if (!fallback) {
+        fallback = { path: [{ x: point.x, y: point.y }], slot: candidate.slot };
+      }
+
+      continue;
+    }
+
+    needsSearch.push({ slot: candidate.slot, point, free });
+  }
+
+  // Полный поиск - не больше двух сторон, свободные в приоритете
+  needsSearch.sort((a, b) => Number(b.free) - Number(a.free));
+
+  const attempts = needsSearch.slice(0, 2);
+
+  for (let index = 0; index < attempts.length; index++) {
+    const { slot, point, free } = attempts[index];
+
+    const path = buildPath(start, point, obstacles, UNIT_RADIUS, movementType);
 
     if (path.length === 0) continue;
 
-    if (!occupied.includes(candidate.slot)) {
-      return { path, slot: candidate.slot };
-    }
+    if (free) return { path, slot };
 
-    // Все стороны заняты — запоминаем самый короткий путь как запасной вариант
-    if (!fallback) {
-      fallback = { path, slot: candidate.slot };
-    }
+    if (!fallback) fallback = { path, slot };
   }
 
   return fallback ?? { path: [], slot: null };

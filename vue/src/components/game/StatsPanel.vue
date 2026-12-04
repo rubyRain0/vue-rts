@@ -38,6 +38,10 @@
           :style="{ width: `${resourcePercent}%` }"
         ></div>
       </div>
+
+      <div class="stats-panel__hint">
+        ПКМ по объекту — отправить рабочих добывать
+      </div>
     </div>
 
     <!-- Один юнит: полные характеристики -->
@@ -123,8 +127,20 @@
             <span class="stats-panel__value">{{ metric.value }}</span>
           </span>
         </div>
+
+        <div v-if="focusedUnit.gatherer" class="stats-panel__row">
+          <span class="stats-panel__label">Задание</span>
+          <span class="stats-panel__value">{{ focusedTask }}</span>
+        </div>
       </div>
     </div>
+    <button
+      v-if="carriedUnits.length > 0"
+      class="stats-panel__send"
+      @click="sendToDepot"
+    >
+      Отправить на склад ({{ carriedAmount }} ед.)
+    </button>
     <button
       v-if="unitCount > 0"
       class="stats-panel__self-destruct"
@@ -247,7 +263,11 @@ const squadMetrics = computed(() => {
   return [
     ...metrics,
     { label: "Добыча", value: `${squad.value.gatherRate}/с` },
-    { label: "Груз", value: `${squad.value.carryCapacity} ед.` },
+    {
+      label: "Груз",
+      value: `${squad.value.carryAmount} / ${squad.value.carryCapacity}`,
+    },
+    { label: "В работе", value: `${squad.value.working} / ${squad.value.count}` },
   ];
 });
 
@@ -290,9 +310,16 @@ const focusedMetrics = computed(() => {
   return [
     ...metrics,
     { label: "Добыча", value: `${unit.gatherRate}/с` },
-    { label: "Груз", value: `${unit.carryCapacity} ед.` },
+    { label: "Груз", value: `${unit.carryAmount} / ${unit.carryCapacity}` },
   ];
 });
+
+// Чем занят рабочий: добывает объект или несёт груз на склад
+const focusedTask = computed(() =>
+  focusedUnit.value
+    ? store.getters["map/getGatherTask"](focusedUnit.value.id)
+    : "Нет",
+);
 
 const hasContent = computed(
   () =>
@@ -313,6 +340,26 @@ const selfDestruct = () => {
   if (selectedUnitIds.value.length === 0) return;
 
   store.dispatch("map/selfDestructUnits", [...selectedUnitIds.value]);
+};
+
+// Рабочие с грузом в руках: их можно отправить на склад, не дожидаясь 10/10
+const carriedUnits = computed(() =>
+  store.state.map.units.filter(
+    (unit) => selectedUnitIds.value.includes(unit.id) && unit.carryAmount > 0,
+  ),
+);
+
+const carriedAmount = computed(() =>
+  carriedUnits.value.reduce((sum, unit) => sum + unit.carryAmount, 0),
+);
+
+const sendToDepot = () => {
+  if (carriedUnits.value.length === 0) return;
+
+  store.dispatch(
+    "map/sendToDepot",
+    carriedUnits.value.map((unit) => unit.id),
+  );
 };
 </script>
 
@@ -436,6 +483,27 @@ const selfDestruct = () => {
   &__focus-index {
     color: #7aa8cc;
     font-weight: 500;
+  }
+
+  &__send {
+    margin-top: 12px;
+    padding: 8px 14px;
+    border: 1px solid #b8923f;
+    border-radius: 6px;
+    background: #5c4a1e;
+    color: white;
+    font-size: inherit;
+    font-weight: 600;
+    cursor: pointer;
+    pointer-events: auto;
+
+    &:hover {
+      background: #6f5925;
+    }
+
+    &:active {
+      background: #4a3a17;
+    }
   }
 
   &__self-destruct {
