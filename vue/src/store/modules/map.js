@@ -331,6 +331,13 @@ export default {
         { label: "Сила", value: u.strength },
         { label: "Скорость", value: u.speed },
         { label: "Скор. атаки", value: `${u.attackSpeed}/с` },
+        // Характеристики добытчика есть только у рабочих
+        ...(u.gatherer
+          ? [
+              { label: "Добыча", value: `${u.gatherRate}/с` },
+              { label: "Груз", value: `${u.carryCapacity} ед.` },
+            ]
+          : []),
       ]);
     },
 
@@ -363,6 +370,9 @@ export default {
           units.reduce((sum, u) => sum + getValue(u), 0) / units.length,
         );
 
+      // Отряд целиком из добытчиков: для него показываем сводку по добыче
+      const gathererOnly = units.every((u) => u.gatherer);
+
       return {
         count: units.length,
         types: groupUnits(
@@ -378,6 +388,11 @@ export default {
         totalStrength: units.reduce((sum, u) => sum + u.strength, 0),
         speed: average((u) => u.speed),
         attackSpeed: Math.round(average((u) => u.attackSpeed * 10)) / 10,
+        gathererOnly,
+        gatherRate: gathererOnly
+          ? Math.round(average((u) => u.gatherRate) * 10) / 10
+          : 0,
+        carryCapacity: gathererOnly ? average((u) => u.carryCapacity) : 0,
       };
     },
 

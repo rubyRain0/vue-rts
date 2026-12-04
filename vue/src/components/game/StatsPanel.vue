@@ -188,15 +188,24 @@ const squadHpPercent = computed(() =>
   squad.value ? percent(squad.value.totalHp, squad.value.totalMaxHp) : 0,
 );
 
-const squadMetrics = computed(() =>
-  squad.value
-    ? [
-        { label: "Сила", value: squad.value.totalStrength },
-        { label: "Скорость", value: squad.value.speed },
-        { label: "Атака", value: `${squad.value.attackSpeed}/с` },
-      ]
-    : [],
-);
+const squadMetrics = computed(() => {
+  if (!squad.value) return [];
+
+  const metrics = [
+    { label: "Сила", value: squad.value.totalStrength },
+    { label: "Скорость", value: squad.value.speed },
+    { label: "Атака", value: `${squad.value.attackSpeed}/с` },
+  ];
+
+  // Отряд из одних рабочих: вместо боевых показателей важна добыча
+  if (!squad.value.gathererOnly) return metrics;
+
+  return [
+    ...metrics,
+    { label: "Добыча", value: `${squad.value.gatherRate}/с` },
+    { label: "Груз", value: `${squad.value.carryCapacity} ед.` },
+  ];
+});
 
 // Юнит внутри выделения, на которого переключились по Tab
 const focusedUnit = computed(() => {
@@ -225,10 +234,19 @@ const focusedMetrics = computed(() => {
   const unit = focusedUnit.value;
   if (!unit) return [];
 
-  return [
+  const metrics = [
     { label: "Сила", value: unit.strength },
     { label: "Скорость", value: unit.speed },
     { label: "Атака", value: `${unit.attackSpeed}/с` },
+  ];
+
+  // У рабочего показываем ещё и характеристики добытчика
+  if (!unit.gatherer) return metrics;
+
+  return [
+    ...metrics,
+    { label: "Добыча", value: `${unit.gatherRate}/с` },
+    { label: "Груз", value: `${unit.carryCapacity} ед.` },
   ];
 });
 

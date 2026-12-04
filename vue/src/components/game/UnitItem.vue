@@ -1,7 +1,11 @@
 <template>
   <div
     class="unit"
-    :class="{ 'unit--selected': isSelected, 'unit--focused': isFocused }"
+    :class="{
+      'unit--selected': isSelected,
+      'unit--focused': isFocused,
+      'unit--gatherer': isGatherer
+    }"
     :style="style"
     @click.stop="() => onClick()"
   ></div>
@@ -22,6 +26,8 @@ const isSelected = computed(() => store.getters['game/isUnitSelected'](props.uni
 const isFocused = computed(
   () => isSelected.value && store.state.game.focusedUnitId === props.unit.id
 );
+// Добытчик (рабочий) — отмечаем меткой, чтобы отличать от бойцов
+const isGatherer = computed(() => Boolean(props.unit.gatherer));
 // Фон юнита — цвет его группы
 const color = computed(() => groupById(props.unit.group).color);
 
@@ -56,6 +62,24 @@ const onClick = () => store.dispatch('events/clickUnit', props.unit.id);
     box-shadow:
       0 0 0 2px #a0d0ff,
       0 0 0 4px rgba(160, 208, 255, 0.4);
+  }
+
+  // Добытчик: пунктирный контур и метка груза в центре круга
+  &--gatherer {
+    border-style: dashed;
+
+    &::after {
+      content: "";
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      width: 8px;
+      height: 8px;
+      margin: -4px 0 0 -4px;
+      background: #e6d6a8;
+      border: 1px solid #1a1a1a;
+      transform: rotate(45deg);
+    }
   }
 
   &:hover {

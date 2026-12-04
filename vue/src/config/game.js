@@ -76,6 +76,21 @@ export const UNIT_TYPES = {
     speed: UNIT_SPEED,
     attackSpeed: 0.5,
   },
+
+  // Добытчик: слабый боец, который работает на объектах с ресурсами.
+  // gatherRate — сколько единиц ресурса добывает за секунду,
+  // carryCapacity — сколько единиц уносит за один рейс на склад.
+  WORKER: {
+    type: 'worker',
+    label: 'Рабочий',
+    gatherer: true,
+    hp: 60,
+    strength: 5,
+    speed: UNIT_SPEED,
+    attackSpeed: 1,
+    gatherRate: 1,
+    carryCapacity: 10,
+  },
 };
 
 // Здания квадратные NxN: size — сторона в клетках сетки, hp — очки жизни.
