@@ -17,6 +17,15 @@ import {
 } from "@/config/game";
 import { getTerrainAt } from "@/utils/terrain";
 import { buildPath, buildAttackPath, ATTACK_SLOTS } from "@/utils/pathfinding";
+import {
+  emptyStock,
+  groupStockTotals,
+  canAfford,
+  missingResources,
+  costLabel,
+  splitPayment,
+  groupStorages,
+} from "@/utils/economy";
 import { useIsoMath } from "@/composables/useIsoMath";
 
 const { worldToScreen } = useIsoMath();
@@ -36,6 +45,9 @@ const STUCK_TIMEOUT = 1.2;
 const STUCK_ATTEMPTS = 3;
 
 const buildingType = (type) => BUILDING_TYPES.find((b) => b.type === type);
+// Описание типа юнита по его id: 'swordsman', 'worker' и т.д.
+const unitTypeByType = (type) =>
+  Object.values(UNIT_TYPES).find((item) => item.type === type);
 
 let nextUnitId = 1;
 let nextBuildingId = 1;
@@ -123,16 +135,26 @@ const resource = (tileX, tileY, definition) => {
   };
 };
 
-// Пустой запас склада: по нулю на каждый вид ресурса
-const emptyStock = () =>
-  RESOURCE_KINDS.reduce((stock, kind) => ({ ...stock, [kind.id]: 0 }), {});
-
 // Сколько единиц ресурсов уже лежит на складе
 const storedTotal = (building) =>
   RESOURCE_KINDS.reduce(
     (sum, kind) => sum + (building.stock?.[kind.id] ?? 0),
     0,
   );
+
+// Цена постройки для группы. Склад бесплатен, если у группы не осталось
+// ни одного склада: иначе после потери последнего склада группа
+// не смогла бы восстановиться - ни добычу сдать, ни новый склад поставить
+const buildCostOf = (state, group, definition) => {
+  if (
+    definition.type === "storage" &&
+    groupStorages(state.buildings, group).length === 0
+  ) {
+    return {};
+  }
+
+  return definition.cost ?? {};
+};
 
 // Препятствия для движения, спавна и стройки: постройки и объекты ресурсов
 const collectObstacles = (state) => [...state.buildings, ...state.resources];
@@ -402,19 +424,19 @@ const gatherPhaseOf = (state, u) => {
   return { resource, deliver };
 };
 
-// Склад, куда рабочий относит добычу: склад своей группы,
-// сначала те, где ещё есть свободное место
+// Склад, куда рабочий относит добычу: ближайший склад своей группы,
+// в котором есть свободное место. Заполненные склады не выбираются:
+// рабочий ждёт на месте, пока место не освободится
 const findGatherDepot = (state, u) => {
-  const depots = state.buildings.filter((b) => b.storage && b.group === u.group);
+  const depots = state.buildings.filter(
+    (b) => b.storage && b.group === u.group && storedTotal(b) < (b.capacity ?? 0),
+  );
 
   if (depots.length === 0) return null;
 
   const distanceOf = (b) => distanceToObject(u.position, b, "building");
-  const sorted = [...depots].sort((a, b) => distanceOf(a) - distanceOf(b));
 
-  return (
-    sorted.find((b) => storedTotal(b) < (b.capacity ?? 0)) ?? sorted[0] ?? null
-  );
+  return [...depots].sort((a, b) => distanceOf(a) - distanceOf(b))[0];
 };
 
 // Путь к объекту добычи или к складу: рабочие занимают разные стороны объекта
@@ -479,11 +501,20 @@ const stopGather = (u) => {
 
 // Текущее занятие рабочего для панели характеристик
 const gatherTaskLabel = (state, u) => {
-  if (!u.gatherTarget) return "Нет";
+  if (!u.gatherTarget && !u.forceDeliver) return "Нет";
 
   const { resource, deliver } = gatherPhaseOf(state, u);
 
-  if (deliver) return u.carryAmount > 0 ? "Несёт на склад" : "Нет";
+  if (deliver) {
+    if (u.carryAmount <= 0) return "Нет";
+
+    // Склада нет вовсе или все склады заполнены: рабочий ждёт на месте
+    if (groupStorages(state.buildings, u.group).length === 0) {
+      return "Нет склада";
+    }
+
+    return findGatherDepot(state, u) ? "Несёт на склад" : "Склады заполнены";
+  }
 
   return `Добывает: ${resource.label}`;
 };
@@ -761,18 +792,73 @@ export default {
       });
     },
 
-    getGhost: (state, getters) => (world, type) => {
+    getGhost: (state, getters, rootState) => (
+      world,
+      type,
+      group = rootState.game.buildGroup,
+    ) => {
       if (!world || !type) return null;
 
       const c = snapToGrid(world, type);
       const { width, height } = getBuildingDimensions(type);
 
+      const cost = buildCostOf(state, group, type);
+      const stock = groupStockTotals(state.buildings, group);
+      const missing = missingResources(stock, cost);
+      const affordable = Object.keys(missing).length === 0;
+      const placeable = getters.canPlace(world, type);
+
       return {
         ...c,
         width,
         height,
-        valid: getters.canPlace(world, type),
+        // Призрак краснеет и от занятого места, и от нехватки ресурсов
+        valid: placeable && affordable,
+        placeable,
+        affordable,
+        missing,
+        missingLabel: costLabel(missing),
       };
+    },
+
+    // Пул ресурсов группы: сумма запаса всех её складов
+    getGroupStock: (state) => (group) =>
+      groupStockTotals(state.buildings, group),
+
+    // Сколько ресурсов не хватает группе на цену: {} - хватает
+    getMissingFor: (state) => (group, cost) =>
+      missingResources(groupStockTotals(state.buildings, group), cost),
+
+    // Цена постройки для группы: склад бесплатен, если складов не осталось
+    getBuildCost: (state) => (group, type) => {
+      const definition = buildingType(type);
+      if (!definition) return {};
+
+      return buildCostOf(state, group, definition);
+    },
+
+    // Что можно заказать в казарме: тип юнита, цена и доступность
+    getSpawnOptions: (state) => (buildingId) => {
+      const building = state.buildings.find((item) => item.id === buildingId);
+
+      // Юнитов производят только казармы
+      if (!building || building.type !== "barrack") return [];
+
+      const stock = groupStockTotals(state.buildings, building.group);
+
+      return Object.values(UNIT_TYPES).map((definition) => {
+        const missing = missingResources(stock, definition.cost);
+
+        return {
+          id: definition.type,
+          label: definition.label,
+          cost: definition.cost ?? {},
+          costLabel: costLabel(definition.cost),
+          missing,
+          missingLabel: costLabel(missing),
+          affordable: Object.keys(missing).length === 0,
+        };
+      });
     },
 
     getUnitIdsByRect: (state) => (rect) => {
@@ -939,6 +1025,22 @@ export default {
       if (!building || !building.storage) return;
 
       building.stock[kind] = (building.stock[kind] ?? 0) + amount;
+    },
+
+    // Трата ресурсов: списываем со складов группы, начиная с ближайшего
+    // к месту траты, при нехватке — из нескольких складов.
+    // Больше, чем лежит на складах группы, списать нельзя
+    SPEND_RESOURCES: (state, { group, cost, origin = null }) => {
+      const storages = groupStorages(state.buildings, group);
+
+      splitPayment(storages, cost, origin).forEach(({ id, take }) => {
+        const storage = storages.find((item) => item.id === id);
+        if (!storage) return;
+
+        Object.entries(take).forEach(([kind, amount]) => {
+          storage.stock[kind] = Math.max(0, (storage.stock[kind] ?? 0) - amount);
+        });
+      });
     },
 
     APPLY_DAMAGE: (state, { id, amount, time }) => {
@@ -1258,11 +1360,16 @@ export default {
 
             const depot = findGatherDepot(state, u);
 
-            // Склада нет - рабочий ждёт на месте с грузом
+            // Свободного склада нет: рабочий ждёт на месте с грузом.
+            // Маршрут сбрасываем, иначе на карте висит траектория движения
             if (!depot) {
               u.path = [];
               u.pathIndex = 0;
               u.target = null;
+              u.gatherDepotId = null;
+              u.gatherDepotSlot = null;
+              u.moveTimer = 0;
+              u.waypointIndex = -1;
               return;
             }
 
@@ -1293,6 +1400,14 @@ export default {
                 u.carryAmount -= accepted;
               }
 
+              // Стоим у склада: маршрут к нему больше не нужен,
+              // иначе на карте остаётся висеть траектория
+              u.path = [];
+              u.pathIndex = 0;
+              u.target = null;
+              u.moveTimer = 0;
+              u.waypointIndex = -1;
+
               // Груз сдан: возвращаемся к объекту, пока в нём что-то осталось
               if (u.carryAmount <= 0) {
                 u.carryKind = null;
@@ -1300,11 +1415,14 @@ export default {
                 u.gatherDepotId = null;
                 u.gatherDepotSlot = null;
                 u.gatherTimer = 0;
-                u.path = [];
-                u.pathIndex = 0;
-                u.target = null;
 
                 if (!resource || resource.amount <= 0) clearGather(u);
+              } else {
+                // Склад принял только часть груза: следующую поездку
+                // планируем заново, на ближайший склад со свободным местом
+                u.gatherDepotId = null;
+                u.gatherDepotSlot = null;
+                u.repathTimer = 0;
               }
 
               return;
@@ -1562,11 +1680,21 @@ export default {
       separateUnits(state.units, collectObstacles(state));
     },
 
-    spawnUnit: ({ state, commit }, buildingId) => {
+    // Спавн юнита в казарме: тип выбирается в панели, оплата - из пула группы.
+    // Порядок важен: место и ресурсы проверяются до списания,
+    // поэтому неудачный спавн ничего не стоит
+    spawnUnit: ({ state, commit }, payload) => {
+      // Совместимость с прежним вызовом spawnUnit(buildingId)
+      const { buildingId, unitType = UNIT_TYPES.SWORDSMAN.type } =
+        typeof payload === "string" ? { buildingId: payload } : (payload ?? {});
+
       const building = state.buildings.find((item) => item.id === buildingId);
 
-      // Спавнить могут только казармы.
+      // Спавнить могут только казармы
       if (!building || building.type !== "barrack") return;
+
+      const definition = unitTypeByType(unitType);
+      if (!definition) return;
 
       const position = findSpawnPosition(
         building,
@@ -1574,12 +1702,25 @@ export default {
         state.units,
       );
 
-      // Рядом нет свободного места.
+      // Рядом нет свободного места: ресурсы не тратим
       if (!position) return;
+
+      const cost = definition.cost ?? {};
+      const stock = groupStockTotals(state.buildings, building.group);
+
+      // Не хватает ресурсов: юнит не появляется
+      if (!canAfford(stock, cost)) return;
+
+      commit("SPEND_RESOURCES", {
+        group: building.group,
+        cost,
+        origin: building.position,
+      });
 
       commit("ADD_UNIT", {
         position,
         group: building.group,
+        unitType: definition,
       });
     },
 

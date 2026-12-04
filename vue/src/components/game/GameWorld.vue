@@ -143,9 +143,11 @@ const ghost = computed(() => {
     ? { ...type, width: type.height, height: type.width }
     : type;
 
+  // Пул группы учитывается: призрак краснеет и от нехватки ресурсов
   return store.getters["map/getGhost"](
     store.getters["game/getCursorWorld"],
     orientedType,
+    store.state.game.buildGroup,
   );
 });
 

@@ -4,13 +4,18 @@
 
     <!-- Здание -->
     <div v-if="selectedBuilding" class="stats-panel__body">
-      <button
-        v-if="selectedBuilding.type === 'barrack'"
-        class="stats-panel__spawn"
-        @click="spawnUnit"
-      >
-        Создать юнита
-      </button>
+      <!-- Пул ресурсов группы здания: общая сумма по всем её складам -->
+      <div class="stats-panel__metrics">
+        <span
+          class="stats-panel__metric"
+          v-for="item in stockRows"
+          :key="item.label"
+        >
+          <span class="stats-panel__label">{{ item.label }}</span>
+          <span class="stats-panel__value">{{ item.value }}</span>
+        </span>
+      </div>
+
       <div
         class="stats-panel__row"
         v-for="row in buildingRows"
@@ -19,6 +24,24 @@
         <span class="stats-panel__label">{{ row.label }}</span>
         <span class="stats-panel__value">{{ row.value }}</span>
       </div>
+
+      <!-- Казарма: юниты за руду и золото -->
+      <template v-if="spawnOptions.length > 0">
+        <div class="stats-panel__section">Производство</div>
+
+        <button
+          v-for="option in spawnOptions"
+          :key="option.id"
+          class="stats-panel__spawn"
+          :class="{ 'stats-panel__spawn--unaffordable': !option.affordable }"
+          :disabled="!option.affordable"
+          :title="option.affordable ? '' : `Не хватает: ${option.missingLabel}`"
+          @click="spawnUnit(option.id)"
+        >
+          <span class="stats-panel__spawn-name">{{ option.label }}</span>
+          <span class="stats-panel__spawn-cost">{{ option.costLabel }}</span>
+        </button>
+      </template>
     </div>
 
     <!-- Объект с ресурсами: что это и сколько осталось добыть -->
@@ -154,7 +177,7 @@
 <script setup>
 import { computed } from "vue";
 import { useStore } from "vuex";
-import { Z_INDEX } from "@/config/game";
+import { Z_INDEX, RESOURCE_KINDS } from "@/config/game";
 
 const store = useStore();
 const style = { zIndex: Z_INDEX.STATS_PANEL };
@@ -174,10 +197,34 @@ const selectedBuilding = computed(() => {
   );
 });
 
-const spawnUnit = () => {
+// Пул ресурсов группы выбранного здания: общий запас всех её складов
+const selectedStock = computed(() =>
+  selectedBuilding.value
+    ? store.getters["map/getGroupStock"](selectedBuilding.value.group)
+    : null,
+);
+
+const stockRows = computed(() =>
+  RESOURCE_KINDS.map((kind) => ({
+    label: kind.label,
+    value: selectedStock.value?.[kind.id] ?? 0,
+  })),
+);
+
+// Производство казармы: типы юнитов с ценой и доступностью
+const spawnOptions = computed(() =>
+  selectedBuilding.value
+    ? (store.getters["map/getSpawnOptions"](selectedBuilding.value.id) ?? [])
+    : [],
+);
+
+const spawnUnit = (unitType) => {
   if (selectedBuilding.value?.type !== "barrack") return;
 
-  store.dispatch("events/spawnUnit", selectedBuildingId.value);
+  store.dispatch("events/spawnUnit", {
+    buildingId: selectedBuilding.value.id,
+    unitType,
+  });
 };
 
 // Объект с ресурсами, выбранный кликом по карте
@@ -412,15 +459,28 @@ const sendToDepot = () => {
     font-weight: 600;
   }
 
+  &__section {
+    margin-top: 10px;
+    padding-top: 8px;
+    border-top: 1px solid #3a3a3a;
+    color: #a0d0ff;
+    font-weight: 600;
+  }
+
   &__spawn {
-    margin-top: 12px;
-    padding: 8px 14px;
+    display: flex;
+    justify-content: space-between;
+    gap: 1vw;
+    width: 100%;
+    margin-top: 6px;
+    padding: 6px 12px;
     border: 1px solid #6b9bc8;
     border-radius: 6px;
     background: #315779;
     color: white;
-    font-size: inherit;
+    font: inherit;
     font-weight: 600;
+    text-align: left;
     cursor: pointer;
     pointer-events: auto;
 
@@ -431,6 +491,30 @@ const sendToDepot = () => {
     &:active {
       background: #254765;
     }
+
+    // Не хватает ресурсов: кнопка недоступна и приглушена
+    &--unaffordable,
+    &--unaffordable:hover,
+    &--unaffordable:active {
+      border-color: #5a4a4a;
+      background: #3a2f2f;
+      color: #9b8f8f;
+      cursor: not-allowed;
+    }
+
+    &--unaffordable &-cost {
+      color: #d99c9c;
+    }
+  }
+
+  &__spawn-name {
+    white-space: nowrap;
+  }
+
+  &__spawn-cost {
+    color: #cfe2f5;
+    font-weight: 500;
+    white-space: nowrap;
   }
 
   &__bar {

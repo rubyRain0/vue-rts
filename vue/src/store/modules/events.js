@@ -3,14 +3,33 @@ import { BUILDING_TYPES } from "@/config/game";
 
 let nextEventId = 1;
 
+// Применённые события: повторный пересчёт кадра не должен применять их дважды,
+// иначе спавн юнитов и списание ресурсов сработают по два раза
+const appliedEventIds = new Set();
+const APPLIED_EVENTS_LIMIT = 512;
+
+const isApplied = (id) => appliedEventIds.has(id);
+
+const markApplied = (id) => {
+  appliedEventIds.add(id);
+
+  // Держим набор коротким: применённые события уже удалены из очереди
+  if (appliedEventIds.size > APPLIED_EVENTS_LIMIT) {
+    appliedEventIds.delete(appliedEventIds.values().next().value);
+  }
+};
+
 const findTargetAtPosition = (world, units, buildings, resources) => {
+  // Небольшой запас к радиусу: модель юнита маленькая, клик не должен быть снайперским
+  const CLICK_PADDING = 3;
+
   const unit = units.find((u) => {
     const distance = Math.hypot(
       u.position.x - world.x,
       u.position.y - world.y,
     );
 
-    return distance <= UNIT_RADIUS;
+    return distance <= UNIT_RADIUS + CLICK_PADDING;
   });
 
   if (unit) return { ...unit, targetType: "unit" };
@@ -94,6 +113,8 @@ export default {
     // Применение всех событий кадра к элементам карты
     applyEvents: ({ state, rootState, rootGetters, commit, dispatch }) => {
       state.queue.forEach((event) => {
+        if (isApplied(event.id)) return;
+
         if (
           rootState.game.isPaused &&
           [
@@ -105,6 +126,8 @@ export default {
         ) {
           return;
         }
+
+        markApplied(event.id);
 
         if (event.type === EVENT_TYPE.SELECT_UNITS) {
           commit("game/SET_SELECTED", event.payload.unitIds, { root: true });
@@ -176,9 +199,22 @@ export default {
             height: height ?? definition.height,
           };
 
-          if (!rootGetters["map/canPlace"](world, orientedType)) return;
+          const ghost = rootGetters["map/getGhost"](world, orientedType, group);
 
-          const ghost = rootGetters["map/getGhost"](world, orientedType);
+          // Место занято или у группы не хватает материалов:
+          // ничего не строим и ничего не списываем
+          if (!ghost || !ghost.placeable || !ghost.affordable) return;
+
+          commit(
+            "map/SPEND_RESOURCES",
+            {
+              group,
+              // Цена с учётом восстановления: склад без складов у группы бесплатен
+              cost: rootGetters["map/getBuildCost"](group, type),
+              origin: { x: ghost.x, y: ghost.y },
+            },
+            { root: true },
+          );
 
           commit(
             "map/ADD_BUILDING",
@@ -195,7 +231,7 @@ export default {
         }
 
         if (event.type === EVENT_TYPE.SPAWN_UNIT) {
-          dispatch("map/spawnUnit", event.payload.buildingId, { root: true });
+          dispatch("map/spawnUnit", event.payload, { root: true });
         }
       });
     },
@@ -285,13 +321,17 @@ export default {
       });
     },
 
-    // Собоытия спавна
-    spawnUnit: ({ rootState, dispatch }, buildingId) => {
+    // Событие спавна: тип юнита выбирается в панели казармы
+    spawnUnit: ({ rootState, dispatch }, payload) => {
       if (rootState.game.isPaused) return;
+
+      // Совместимость с прежним вызовом spawnUnit(buildingId)
+      const { buildingId, unitType } =
+        typeof payload === "string" ? { buildingId: payload } : (payload ?? {});
 
       dispatch("pushEvent", {
         type: EVENT_TYPE.SPAWN_UNIT,
-        payload: { buildingId },
+        payload: { buildingId, unitType },
       });
     },
 
@@ -322,7 +362,14 @@ export default {
         ? { ...type, width: type.height, height: type.width }
         : type;
 
-      if (!rootGetters["map/canPlace"](world, orientedType)) return;
+      const ghost = rootGetters["map/getGhost"](
+        world,
+        orientedType,
+        rootState.game.buildGroup,
+      );
+
+      // Место занято или не хватает материалов: событие не создаём
+      if (!ghost || !ghost.placeable || !ghost.affordable) return;
 
       dispatch("pushEvent", {
         type: EVENT_TYPE.BUILD_BUILDING,

@@ -26,7 +26,8 @@ export const MAX_ZOOM = 5;
 export const DEFAULT_ZOOM = 1.6;
 export const CAMERA_SPEED = 1650;
 
-export const UNIT_RADIUS = 14;
+
+export const UNIT_RADIUS = 11.5;
 export const ATTACK_RANGE = UNIT_RADIUS * 2 + 12;
 // Добыча: с какой дистанции рабочий достаёт объект ресурсов и склад
 export const GATHER_RANGE = ATTACK_RANGE;
@@ -43,7 +44,8 @@ export const GROUP_LIST = [
 export const groupById = (id) =>
   GROUP_LIST.find((g) => g.id === id) || GROUP_LIST[0];
 
-// Характеристики юнита: здоровье, сила, скорость, скорость атаки (ударов в секунду)
+// Характеристики юнита: здоровье, сила, скорость, скорость атаки (ударов в секунду).
+// cost - цена юнита: руда (снаряжение) и золото (жалование). Пустая цена - бесплатно.
 export const UNIT_STATS = {
   hp: 100,
   strength: 10,
@@ -59,6 +61,7 @@ export const UNIT_TYPES = {
     strength: 20,
     speed: UNIT_SPEED,
     attackSpeed: 1,
+    cost: { ore: 10, gold: 2 },
   },
 
   ARCHER: {
@@ -68,6 +71,7 @@ export const UNIT_TYPES = {
     strength: 12,
     speed: UNIT_SPEED,
     attackSpeed: 0.7,
+    cost: { ore: 8, gold: 5 },
   },
 
   HEAVY: {
@@ -77,6 +81,7 @@ export const UNIT_TYPES = {
     strength: 40,
     speed: UNIT_SPEED,
     attackSpeed: 0.5,
+    cost: { ore: 15, gold: 10 },
   },
 
   // Добытчик: слабый боец, который работает на объектах с ресурсами.
@@ -92,17 +97,48 @@ export const UNIT_TYPES = {
     attackSpeed: 1,
     gatherRate: 1,
     carryCapacity: 10,
+    cost: { ore: 5, gold: 1 },
   },
 };
 
 // Здания квадратные NxN: size — сторона в клетках сетки, hp — очки жизни.
 // Корабль - прямоугольный: width и height в клетках сетки.
 // Склад: storage - флаг для добычи, capacity - сколько единиц ресурсов вмещает.
+// cost - цена постройки: дерево и камень (материалы).
 export const BUILDING_TYPES = [
-  { type: "house", label: "Дом", size: 1, hp: 200, terrain: TERRAIN_TYPES.LAND },
-  { type: "barrack", label: "Казарма", size: 2, hp: 400, terrain: TERRAIN_TYPES.LAND },
-  { type: "fort", label: "Крепость", size: 3, hp: 800, terrain: TERRAIN_TYPES.LAND },
-  { type: "ship", label: "Корабль", width: 1, height: 2, hp: 500, terrain: TERRAIN_TYPES.WATER },
+  {
+    type: "house",
+    label: "Дом",
+    size: 1,
+    hp: 200,
+    terrain: TERRAIN_TYPES.LAND,
+    cost: { wood: 30 },
+  },
+  {
+    type: "barrack",
+    label: "Казарма",
+    size: 2,
+    hp: 400,
+    terrain: TERRAIN_TYPES.LAND,
+    cost: { wood: 50, stone: 25 },
+  },
+  {
+    type: "fort",
+    label: "Крепость",
+    size: 3,
+    hp: 800,
+    terrain: TERRAIN_TYPES.LAND,
+    cost: { wood: 100, stone: 60 },
+  },
+  {
+    type: "ship",
+    label: "Корабль",
+    width: 1,
+    height: 2,
+    hp: 500,
+    terrain: TERRAIN_TYPES.WATER,
+    cost: { wood: 60 },
+  },
   {
     type: "storage",
     label: "Склад",
@@ -111,6 +147,7 @@ export const BUILDING_TYPES = [
     terrain: TERRAIN_TYPES.LAND,
     storage: true,
     capacity: 500,
+    cost: { wood: 40, stone: 20 },
   },
 ];
 
@@ -167,11 +204,11 @@ export const resourceTypeById = (type) =>
 export const resourceKindById = (id) =>
   RESOURCE_KINDS.find((item) => item.id === id) || RESOURCE_KINDS[0];
 
-// Полоска здоровья: толщина на экране и отступ над объектом
+// Полоска здоровья: толщина на экране и отступ над объектом.
 export const HEALTH_BAR = {
   height: 6,
-  unitWidth: 42,
-  unitOffset: 30,
+  unitWidth: 34,
+  unitOffset: 25,
   buildingOffset: 16,
   // Сколько миллисекунд полоска видна после полученного урона
   damageVisibleMs: 3000,
