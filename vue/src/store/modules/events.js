@@ -101,6 +101,13 @@ export default {
           return;
         }
 
+        if (event.type === EVENT_TYPE.SELECT_RESOURCE) {
+          commit("game/SET_SELECTED_RESOURCE", event.payload.resourceId, {
+            root: true,
+          });
+          return;
+        }
+
         if (event.type === EVENT_TYPE.MOVE_UNITS) {
           const { unitIds, target } = event.payload;
           // Формация считается геттером: dispatch вернул бы Promise
@@ -238,6 +245,14 @@ export default {
       dispatch("pushEvent", {
         type: EVENT_TYPE.SELECT_BUILDING,
         payload: { buildingId },
+      });
+    },
+
+    // События ввода: клик ЛКМ по объекту с ресурсами — показываем остаток
+    clickResource: ({ dispatch }, resourceId) => {
+      dispatch("pushEvent", {
+        type: EVENT_TYPE.SELECT_RESOURCE,
+        payload: { resourceId },
       });
     },
 

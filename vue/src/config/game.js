@@ -94,13 +94,75 @@ export const UNIT_TYPES = {
 };
 
 // Здания квадратные NxN: size — сторона в клетках сетки, hp — очки жизни.
-// Корабль — прямоугольный: width и height в клетках сетки
+// Корабль - прямоугольный: width и height в клетках сетки.
+// Склад: storage - флаг для добычи, capacity - сколько единиц ресурсов вмещает.
 export const BUILDING_TYPES = [
   { type: "house", label: "Дом", size: 1, hp: 200, terrain: TERRAIN_TYPES.LAND },
   { type: "barrack", label: "Казарма", size: 2, hp: 400, terrain: TERRAIN_TYPES.LAND },
   { type: "fort", label: "Крепость", size: 3, hp: 800, terrain: TERRAIN_TYPES.LAND },
   { type: "ship", label: "Корабль", width: 1, height: 2, hp: 500, terrain: TERRAIN_TYPES.WATER },
+  {
+    type: "storage",
+    label: "Склад",
+    size: 2,
+    hp: 300,
+    terrain: TERRAIN_TYPES.LAND,
+    storage: true,
+    capacity: 500,
+  },
 ];
+
+// Виды ресурсов: id - ключ запаса на складе, label - название ресурса
+export const RESOURCE_KINDS = [
+  { id: "wood", label: "Дерево" },
+  { id: "stone", label: "Камень" },
+  { id: "ore", label: "Руда" },
+  { id: "gold", label: "Золото" },
+];
+
+// Объекты с ресурсами на карте: лес, камень, руда, золото.
+// amount - сколько единиц ресурса можно добыть из объекта,
+// size - сторона в клетках сетки, yields - какой ресурс попадает на склад.
+export const RESOURCE_TYPES = [
+  {
+    type: "wood",
+    label: "Лес",
+    yields: "wood",
+    amount: 300,
+    size: 2,
+    terrain: TERRAIN_TYPES.LAND,
+  },
+  {
+    type: "stone",
+    label: "Камень",
+    yields: "stone",
+    amount: 200,
+    size: 1,
+    terrain: TERRAIN_TYPES.LAND,
+  },
+  {
+    type: "ore",
+    label: "Руда",
+    yields: "ore",
+    amount: 150,
+    size: 1,
+    terrain: TERRAIN_TYPES.LAND,
+  },
+  {
+    type: "gold",
+    label: "Золото",
+    yields: "gold",
+    amount: 100,
+    size: 1,
+    terrain: TERRAIN_TYPES.LAND,
+  },
+];
+
+// Безопасный доступ к описанию объекта ресурсов и виду ресурса
+export const resourceTypeById = (type) =>
+  RESOURCE_TYPES.find((item) => item.type === type) || null;
+export const resourceKindById = (id) =>
+  RESOURCE_KINDS.find((item) => item.id === id) || RESOURCE_KINDS[0];
 
 // Полоска здоровья: толщина на экране и отступ над объектом
 export const HEALTH_BAR = {
@@ -123,6 +185,7 @@ export const EVENT_TYPE = {
   ZOOM_CAMERA: "ZOOM_CAMERA",
   BUILD_BUILDING: "BUILD_BUILDING",
   SELECT_BUILDING: "SELECT_BUILDING",
+  SELECT_RESOURCE: "SELECT_RESOURCE",
   SPAWN_UNIT: "SPAWN_UNIT",
 };
 

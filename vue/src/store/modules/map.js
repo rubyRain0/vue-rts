@@ -10,6 +10,9 @@ import {
   TERRAIN_TYPES,
   groupById,
   MOVEMENT_TYPES,
+  RESOURCE_KINDS,
+  resourceTypeById,
+  resourceKindById,
 } from "@/config/game";
 import { getTerrainAt } from "@/utils/terrain";
 import { buildPath, buildAttackPath, ATTACK_SLOTS } from "@/utils/pathfinding";
@@ -29,6 +32,7 @@ const buildingType = (type) => BUILDING_TYPES.find((b) => b.type === type);
 
 let nextUnitId = 1;
 let nextBuildingId = 1;
+let nextResourceId = 1;
 
 const unit = (
   tileX,
@@ -72,6 +76,41 @@ const snapToGrid = (world, type) => {
     y: (Math.floor(world.y / GRID_STEP) + height / 2) * GRID_STEP,
   };
 };
+
+// Объект с ресурсами (лес, камень, руда, золото).
+// amount уменьшается при добыче, maxAmount нужен для полоски остатка.
+const resource = (tileX, tileY, definition) => {
+  const world = { x: tileX * GRID_STEP, y: tileY * GRID_STEP };
+  const width = (definition.width ?? definition.size) * GRID_STEP;
+  const height = (definition.height ?? definition.size) * GRID_STEP;
+
+  return {
+    id: "r" + nextResourceId++,
+    type: definition.type,
+    label: definition.label,
+    yields: definition.yields,
+    position: snapToGrid(world, definition),
+    size: definition.size ? definition.size * GRID_STEP : undefined,
+    width,
+    height,
+    amount: definition.amount,
+    maxAmount: definition.amount,
+  };
+};
+
+// Пустой запас склада: по нулю на каждый вид ресурса
+const emptyStock = () =>
+  RESOURCE_KINDS.reduce((stock, kind) => ({ ...stock, [kind.id]: 0 }), {});
+
+// Сколько единиц ресурсов уже лежит на складе
+const storedTotal = (building) =>
+  RESOURCE_KINDS.reduce(
+    (sum, kind) => sum + (building.stock?.[kind.id] ?? 0),
+    0,
+  );
+
+// Препятствия для движения, спавна и стройки: постройки и объекты ресурсов
+const collectObstacles = (state) => [...state.buildings, ...state.resources];
 
 const computeFormationSlots = (center, count) => {
   const SPACING = UNIT_RADIUS * 2 + 6;
@@ -311,11 +350,16 @@ export default {
       ].map(([x, y]) => unit(x, y, "group3")),
     ],
     buildings: [],
+    // Объекты с ресурсами: лес, камень, руда, золото
+    resources: [],
   }),
 
   getters: {
     getUnitById: (state) => (id) => state.units.find((u) => u.id === id),
     getBuildings: (state) => state.buildings,
+    getResources: (state) => state.resources,
+    getResourceById: (state) => (id) =>
+      state.resources.find((item) => item.id === id) || null,
     getTerrainAt:
       () =>
       ({ x, y }) =>
@@ -399,9 +443,37 @@ export default {
     getBuildingStats: (state) => (buildingId) => {
       const b = state.buildings.find((x) => x.id === buildingId);
       if (!b) return null;
-      return [
+
+      const rows = [
         { label: "Группа", value: groupById(b.group).label },
         { label: "Здоровье", value: `${b.hp} / ${b.maxHp}` },
+      ];
+
+      // У склада показываем вместимость и что в нём уже лежит
+      if (b.storage) {
+        rows.push({
+          label: "Вместимость",
+          value: `${storedTotal(b)} / ${b.capacity}`,
+        });
+
+        RESOURCE_KINDS.forEach((kind) => {
+          const amount = b.stock?.[kind.id] ?? 0;
+          if (amount > 0) rows.push({ label: kind.label, value: amount });
+        });
+      }
+
+      return rows;
+    },
+
+    // Характеристики объекта с ресурсами: что это и сколько осталось добыть
+    getResourceStats: (state) => (resourceId) => {
+      const r = state.resources.find((item) => item.id === resourceId);
+      if (!r) return null;
+
+      return [
+        { label: "Объект", value: r.label },
+        { label: "Ресурс", value: resourceKindById(r.yields).label },
+        { label: "Остаток", value: `${r.amount} / ${r.maxAmount}` },
       ];
     },
 
@@ -449,8 +521,8 @@ export default {
         }
       }
 
-      // Проверка столкновений с другими постройками
-      return !state.buildings.some((b) => {
+      // Проверка столкновений с постройками и объектами ресурсов
+      return !collectObstacles(state).some((b) => {
         const a = aabb(b);
 
         return (
@@ -509,12 +581,15 @@ export default {
           return da - db;
         });
         const slots = computeFormationSlots(target, sorted.length);
+        // Ресурсы такие же препятствия, как постройки: точки формации их обходят
+        const obstacles = collectObstacles(state);
+
         return sorted.map((id, i) => {
           const s = resolveCollisions(
             slots[i].x,
             slots[i].y,
             UNIT_RADIUS,
-            state.buildings,
+            obstacles,
           );
           return { id, target: { x: clamp(s.x), y: clamp(s.y) } };
         });
@@ -632,10 +707,11 @@ export default {
       u.attackTarget = null;
       u.attackTimer = 0;
       let t = { x: clamp(target.x), y: clamp(target.y) };
+      const obstacles = collectObstacles(state);
 
-      // Если точка внутри здания — выталкиваем её на границу
-      if (collidesWithBuildings(t.x, t.y, UNIT_RADIUS, state.buildings)) {
-        const fixed = resolveCollisions(t.x, t.y, UNIT_RADIUS, state.buildings);
+      // Если точка внутри здания или объекта ресурсов — выталкиваем её на границу
+      if (collidesWithBuildings(t.x, t.y, UNIT_RADIUS, obstacles)) {
+        const fixed = resolveCollisions(t.x, t.y, UNIT_RADIUS, obstacles);
         t = { x: clamp(fixed.x), y: clamp(fixed.y) };
       }
 
@@ -644,7 +720,7 @@ export default {
       u.path = buildPath(
         u.position,
         t,
-        state.buildings,
+        obstacles,
         UNIT_RADIUS,
         u.movementType,
       );
@@ -655,10 +731,11 @@ export default {
       const u = state.units.find((u) => u.id === id);
       if (!u) return;
       let t = { x: clamp(target.x), y: clamp(target.y) };
+      const obstacles = collectObstacles(state);
 
-      // Если точка внутри здания — выталкиваем её на границу
-      if (collidesWithBuildings(t.x, t.y, UNIT_RADIUS, state.buildings)) {
-        const fixed = resolveCollisions(t.x, t.y, UNIT_RADIUS, state.buildings);
+      // Если точка внутри здания или объекта ресурсов — выталкиваем её на границу
+      if (collidesWithBuildings(t.x, t.y, UNIT_RADIUS, obstacles)) {
+        const fixed = resolveCollisions(t.x, t.y, UNIT_RADIUS, obstacles);
         t = { x: clamp(fixed.x), y: clamp(fixed.y) };
       }
 
@@ -670,7 +747,7 @@ export default {
         u.path = buildPath(
           u.position,
           nextTarget,
-          state.buildings,
+          obstacles,
           UNIT_RADIUS,
           u.movementType,
         );
@@ -703,7 +780,7 @@ export default {
       const definition = buildingType(type);
       if (!definition) return;
 
-      state.buildings.push({
+      const building = {
         id: "b" + nextBuildingId++,
         type,
         position,
@@ -715,7 +792,23 @@ export default {
         maxHp: definition.hp,
         damagedAt: null,
         screen: { x: 0, y: 0 },
-      });
+      };
+
+      // Склад: сюда рабочие носят добычу, запас ведём отдельно по видам ресурсов
+      if (definition.storage) {
+        building.storage = true;
+        building.capacity = definition.capacity ?? 0;
+        building.stock = emptyStock();
+      }
+
+      state.buildings.push(building);
+    },
+
+    ADD_RESOURCE: (state, { type, x, y }) => {
+      const definition = resourceTypeById(type);
+      if (!definition) return;
+
+      state.resources.push(resource(x, y, definition));
     },
 
     ADD_UNIT: (
@@ -735,6 +828,7 @@ export default {
     CLEAR_MAP: (state) => {
       state.units = [];
       state.buildings = [];
+      state.resources = [];
     },
   },
 
@@ -813,13 +907,20 @@ export default {
           position,
         });
       });
+
+      // Создаём объекты с ресурсами: лес, камень, руда и золото.
+      (scenario.resources ?? []).forEach(({ type, x, y }) => {
+        commit("ADD_RESOURCE", { type, x, y });
+      });
+
       dispatch("checkGameResult");
     },
 
     moveUnits: ({ state, commit, rootState, dispatch }, dt) => {
       if (rootState.game.isGameOver) return;
       const R = UNIT_RADIUS;
-      const B = state.buildings;
+      // Препятствия кадра: постройки и объекты ресурсов
+      const B = collectObstacles(state);
 
       const getAttackTarget = (u) => {
         if (!u.attackTarget) return null;
@@ -907,7 +1008,7 @@ export default {
             const { path, slot } = buildAttackPath(
               u.position,
               target,
-              state.buildings,
+              B,
               u.movementType,
               u.attackTarget.type,
               {
@@ -970,7 +1071,7 @@ export default {
             u.path = buildPath(
               u.position,
               nextTarget,
-              state.buildings,
+              B,
               UNIT_RADIUS,
               u.movementType,
             );
@@ -990,7 +1091,7 @@ export default {
       if (rootState.game.isGameOver) return;
 
       // Юниты не должны слипаться в одну точку — расталкиваем пересекающиеся пары
-      separateUnits(state.units, state.buildings);
+      separateUnits(state.units, collectObstacles(state));
     },
 
     spawnUnit: ({ state, commit }, buildingId) => {
@@ -1001,7 +1102,7 @@ export default {
 
       const position = findSpawnPosition(
         building,
-        state.buildings,
+        collectObstacles(state),
         state.units,
       );
 

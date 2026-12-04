@@ -22,15 +22,10 @@
       :style="ghostStyle"
     ></div>
 
-    <!-- Здания -->
-    <BuildingItem v-for="b in buildings" :key="b.id" :building="b" />
-
-    <!-- Водные юниты -->
-    <UnitItem v-for="unit in waterUnits" :key="unit.id" :unit="unit" />
-
-
-    <!-- Наземные юниты -->
-    <UnitItem v-for="unit in landUnits" :key="unit.id" :unit="unit" />
+    <!-- Объекты карты в порядке глубины: дальние рисуются первыми -->
+    <template v-for="item in drawables" :key="item.id">
+      <component :is="DRAWABLES[item.kind]" v-bind="item.props" />
+    </template>
   </div>
   <Teleport to="body">
     <div v-if="isGameOver" class="game-result-overlay">
@@ -55,6 +50,7 @@ import { computed } from "vue";
 import { useStore } from "vuex";
 import UnitItem from "./UnitItem.vue";
 import BuildingItem from "./BuildingItem.vue";
+import ResourceItem from "./ResourceItem.vue";
 import {
   GRID_STEP,
   MAP_SIZE,
@@ -67,6 +63,7 @@ import TerrainLayer from "./terrain/TerrainLayer.vue";
 const store = useStore();
 const units = computed(() => store.state.map.units);
 const buildings = computed(() => store.state.map.buildings);
+const resources = computed(() => store.state.map.resources);
 
 const isGameOver = computed(() => store.state.game.isGameOver);
 const winnerGroup = computed(() => store.state.game.winnerGroup);
@@ -74,12 +71,32 @@ const isDraw = computed(() => store.state.game.isDraw);
 
 const emit = defineEmits(["back-to-menu"]);
 
-const waterUnits = computed(() =>
-  units.value.filter((unit) => unit.movementType === "water"),
-);
+// Компонент отрисовки по виду объекта
+const DRAWABLES = {
+  resource: ResourceItem,
+  building: BuildingItem,
+  unit: UnitItem,
+};
 
-const landUnits = computed(() =>
-  units.value.filter((unit) => unit.movementType !== "water"),
+// Глубина в изометрии растёт вдоль (x + y): чем больше сумма,
+// тем ближе объект к камере и тем позже он должен рисоваться
+const depthOf = (object) => object.position.x + object.position.y;
+
+const toDrawable = (kind, object) => ({
+  id: object.id,
+  kind,
+  props: { [kind]: object },
+  depth: depthOf(object),
+});
+
+// Ресурсы, здания и юниты одним списком по глубине: спрайт дерева перекрывает
+// юнита за ним, а юнит перед деревом перекрывает дерево
+const drawables = computed(() =>
+  [
+    ...resources.value.map((item) => toDrawable('resource', item)),
+    ...buildings.value.map((item) => toDrawable('building', item)),
+    ...units.value.map((item) => toDrawable('unit', item)),
+  ].sort((a, b) => a.depth - b.depth),
 );
 
 // Оставшийся маршрут каждого юнита в виде отрезков для отрисовки.

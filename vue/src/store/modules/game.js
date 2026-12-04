@@ -35,6 +35,8 @@ export default {
     focusedUnitId: null,
     // Выбранное здание (клик по постройке)
     selectedBuildingId: null,
+    // Выбранный объект с ресурсами (клик по лесу, камню, руде или золоту)
+    selectedResourceId: null,
     // Зажатые клавиши камеры
     keys: {
       w: false,
@@ -67,6 +69,7 @@ export default {
   getters: {
     isUnitSelected: (state) => (id) => state.selectedUnitIds.includes(id),
     isBuildingSelected: (state) => (id) => state.selectedBuildingId === id,
+    isResourceSelected: (state) => (id) => state.selectedResourceId === id,
     // Рамка выделения в экранных координатах
     getSelectionRect: (state) => {
       const { start, current, dragged } = state.drag;
@@ -116,6 +119,8 @@ export default {
       state.selectedUnitIds = ids;
       // Новое выделение — просмотр снова начинается со сводки отряда
       state.focusedUnitId = null;
+      // Выделение юнитов снимает выбор объекта ресурсов
+      state.selectedResourceId = null;
       if (ids.length) state.selectedBuildingId = null;
     },
 
@@ -124,6 +129,16 @@ export default {
       if (id) {
         state.selectedUnitIds = [];
         state.focusedUnitId = null;
+        state.selectedResourceId = null;
+      }
+    },
+
+    SET_SELECTED_RESOURCE: (state, id) => {
+      state.selectedResourceId = id;
+      if (id) {
+        state.selectedUnitIds = [];
+        state.focusedUnitId = null;
+        state.selectedBuildingId = null;
       }
     },
 
@@ -189,6 +204,7 @@ export default {
     RESET_FOR_SCENARIO: (state) => {
       state.selectedUnitIds = [];
       state.selectedBuildingId = null;
+      state.selectedResourceId = null;
       state.focusedUnitId = null;
 
       state.buildType = null;

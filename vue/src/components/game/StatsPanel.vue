@@ -21,6 +21,25 @@
       </div>
     </div>
 
+    <!-- Объект с ресурсами: что это и сколько осталось добыть -->
+    <div v-else-if="selectedResource" class="stats-panel__body">
+      <div
+        class="stats-panel__row"
+        v-for="row in resourceRows"
+        :key="row.label"
+      >
+        <span class="stats-panel__label">{{ row.label }}</span>
+        <span class="stats-panel__value">{{ row.value }}</span>
+      </div>
+
+      <div class="stats-panel__bar">
+        <div
+          class="stats-panel__bar-fill"
+          :style="{ width: `${resourcePercent}%` }"
+        ></div>
+      </div>
+    </div>
+
     <!-- Один юнит: полные характеристики -->
     <div v-else-if="singleUnitRows" class="stats-panel__body">
       <div
@@ -145,6 +164,31 @@ const spawnUnit = () => {
   store.dispatch("events/spawnUnit", selectedBuildingId.value);
 };
 
+// Объект с ресурсами, выбранный кликом по карте
+const selectedResourceId = computed(() => store.state.game.selectedResourceId);
+const selectedResource = computed(() => {
+  if (!selectedResourceId.value) return null;
+
+  return (
+    store.state.map.resources.find(
+      (resource) => resource.id === selectedResourceId.value,
+    ) ?? null
+  );
+});
+
+const resourceRows = computed(() =>
+  selectedResource.value
+    ? (store.getters["map/getResourceStats"](selectedResource.value.id) ?? [])
+    : [],
+);
+
+// Полоска остатка ресурса в объекте
+const resourcePercent = computed(() =>
+  selectedResource.value
+    ? percent(selectedResource.value.amount, selectedResource.value.maxAmount)
+    : 0,
+);
+
 const unitCount = computed(() => selectedUnitIds.value.length);
 
 const buildingRows = computed(() =>
@@ -253,12 +297,14 @@ const focusedMetrics = computed(() => {
 const hasContent = computed(
   () =>
     Boolean(selectedBuilding.value) ||
+    Boolean(selectedResource.value) ||
     Boolean(singleUnitRows.value) ||
     Boolean(squad.value),
 );
 
 const title = computed(() => {
   if (selectedBuilding.value) return "Здание";
+  if (selectedResource.value) return "Ресурсы";
   if (unitCount.value > 1) return `Выделено юнитов: ${unitCount.value}`;
   return "Юнит";
 });
