@@ -1,23 +1,28 @@
 import {
-  MAP_SIZE,
   UNIT_RADIUS,
   TERRAIN_TYPES,
   MOVEMENT_TYPES,
   ATTACK_RANGE,
 } from "@/config/game";
 import { getTerrainAt } from "@/utils/terrain";
+import { getMapSize } from "@/utils/worldConfig";
+import { getTerrainGeneration } from "@/utils/terrainGrid";
 
 // Шаг сетки поиска совпадает с радиусом юнита: клетка сетки - позиция центра юнита
 const CELL = UNIT_RADIUS;
-const GRID_LIMIT = Math.floor((MAP_SIZE / 2 - UNIT_RADIUS) / CELL);
-const GRID_N = GRID_LIMIT * 2 + 1;
-const GRID_CELLS = GRID_N * GRID_N;
 
-// Сколько узлов разрешено раскрыть одному поиску:
-// недостижимая или очень далёкая цель не подвешивает кадр.
-// Клетки сетки равны радиусу юнита, поэтому с уменьшением радиуса
-// их стало больше — лимит поднят, чтобы покрытие карты осталось прежним
-const MAX_EXPANSIONS = 6000;
+// Геометрия сетки зависит от размера карты и правок местности в редакторе,
+// поэтому пересобирается, когда меняется размер карты или поколение местности
+let GRID_LIMIT = 0;
+let GRID_N = 0;
+let GRID_CELLS = 0;
+// Сколько узлов разрешено раскрыть одному поиску: недостижимая или очень
+// далёкая цель не подвешивает кадр. Бюджет пропорционален площади сетки,
+// поэтому покрытие карты одинаково при любом её размере
+let MAX_EXPANSIONS = 0;
+
+// Ключ текущей геометрии: размер карты и поколение местности
+let gridKey = "";
 
 // Сколько сторон цели может занять группа атакующих юнитов
 export const ATTACK_SLOTS = 8;
@@ -33,22 +38,9 @@ const indexOf = (column, row) =>
 const columnOf = (index) => (index % GRID_N) - GRID_LIMIT;
 const rowOf = (index) => Math.floor(index / GRID_N) - GRID_LIMIT;
 
-// Карта воды считается один раз: местность в игре не меняется.
-// WATER[index] = 1 - клетка занята водой
-const WATER = (() => {
-  const mask = new Uint8Array(GRID_CELLS);
-
-  for (let row = -GRID_LIMIT; row <= GRID_LIMIT; row++) {
-    for (let column = -GRID_LIMIT; column <= GRID_LIMIT; column++) {
-      mask[indexOf(column, row)] =
-        getTerrainAt(column * CELL, row * CELL) === TERRAIN_TYPES.WATER
-          ? 1
-          : 0;
-    }
-  }
-
-  return mask;
-})();
+// Маска воды: WATER[index] = 1 — клетка занята водой.
+// Пересобирается вместе с сеткой, когда меняется местность
+let WATER = null;
 
 const canMoveOnTerrain = (x, y, movementType) => {
   const terrain = getTerrainAt(x, y);
@@ -165,14 +157,66 @@ const nearestFreeCell = (grid, startColumn, startRow) => {
 };
 
 // Двоичная куча приоритетов. Узлы хранятся по индексу клетки, а position
-// знает место узла в куче, поэтому повторные добавления не копятся
-const gScore = new Float64Array(GRID_CELLS);
-const cameFrom = new Int32Array(GRID_CELLS);
-const visited = new Uint8Array(GRID_CELLS);
-const heapPosition = new Int32Array(GRID_CELLS);
-const heapNode = new Int32Array(GRID_CELLS);
-const heapScore = new Float64Array(GRID_CELLS);
+// знает место узла в куче, поэтому повторные добавления не копятся.
+// Буферы пересоздаются вместе с сеткой: их размер зависит от размера карты
+let gScore = null;
+let cameFrom = null;
+let visited = null;
+let heapPosition = null;
+let heapNode = null;
+let heapScore = null;
 let heapSize = 0;
+
+const resizeBuffers = () => {
+  gScore = new Float64Array(GRID_CELLS);
+  cameFrom = new Int32Array(GRID_CELLS);
+  visited = new Uint8Array(GRID_CELLS);
+  heapPosition = new Int32Array(GRID_CELLS);
+  heapNode = new Int32Array(GRID_CELLS);
+  heapScore = new Float64Array(GRID_CELLS);
+  heapSize = 0;
+};
+
+// Пересобирает геометрию сетки и маску воды, если изменился размер карты
+// или местность. Клетка сетки — позиция центра юнита
+const rebuildGrid = () => {
+  const key = `${getMapSize()}:${getTerrainGeneration()}`;
+
+  if (WATER && key === gridKey) return;
+
+  gridKey = key;
+  GRID_LIMIT = Math.floor((getMapSize() / 2 - UNIT_RADIUS) / CELL);
+  GRID_N = GRID_LIMIT * 2 + 1;
+  GRID_CELLS = GRID_N * GRID_N;
+  // 0.4 от площади сетки: тот же запас раскрытия, что и при 30x30
+  MAX_EXPANSIONS = Math.max(2000, Math.min(12000, Math.round(GRID_CELLS * 0.4)));
+
+  const mask = new Uint8Array(GRID_CELLS);
+
+  for (let row = -GRID_LIMIT; row <= GRID_LIMIT; row++) {
+    for (let column = -GRID_LIMIT; column <= GRID_LIMIT; column++) {
+      mask[indexOf(column, row)] =
+        getTerrainAt(column * CELL, row * CELL) === TERRAIN_TYPES.WATER ? 1 : 0;
+    }
+  }
+
+  WATER = mask;
+  resizeBuffers();
+
+  // Препятствия запекаются в сетку заново: прежние гриды недействительны
+  cachedObstacles = null;
+  cachedGeometry = "";
+  cachedGrids = { land: null, water: null };
+};
+
+const ensureGrid = () => {
+  if (WATER) {
+    // Дешёвая проверка на каждом поиске: ключ считается только при смене
+    if (`${getMapSize()}:${getTerrainGeneration()}` === gridKey) return;
+  }
+
+  rebuildGrid();
+};
 
 const heapSwap = (a, b) => {
   const node = heapNode[a];
@@ -434,6 +478,9 @@ export const buildPath = (
   radius = UNIT_RADIUS,
   movementType = MOVEMENT_TYPES.LAND,
 ) => {
+  // Сетка пересобирается, если сменился размер карты или местность
+  ensureGrid();
+
   // Цель на недоступной местности - пути нет
   if (!canMoveOnTerrain(target.x, target.y, movementType)) return [];
 
@@ -483,6 +530,8 @@ export const buildAttackPath = (
   targetType,
   options = {},
 ) => {
+  ensureGrid();
+
   const requestedSlots = Math.max(1, Math.floor(options.slots ?? ATTACK_SLOTS));
   const occupied = options.occupied ?? [];
 

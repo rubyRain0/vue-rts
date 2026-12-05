@@ -126,6 +126,42 @@ export const splitPayment = (storages, cost, origin = null) => {
 export const groupStorages = (buildings, group) =>
   buildings.filter((building) => building.storage && building.group === group);
 
+// Сколько единиц ресурсов уже лежит на складе
+export const storageUsed = (storage) =>
+  RESOURCE_KINDS.reduce(
+    (sum, kind) => sum + (storage.stock?.[kind.id] ?? 0),
+    0,
+  );
+
+// Раскладка ресурсов по складам группы: каждый склад берёт сколько влезает
+// (в порядке перечисления видов ресурсов), остаток возвращается.
+// Используется для стартовых ресурсов сценария
+export const distributeToStorages = (storages, amounts = {}) => {
+  const remaining = { ...amounts };
+
+  storages.forEach((storage) => {
+    let free = (storage.capacity ?? 0) - storageUsed(storage);
+
+    if (free <= 0) return;
+
+    storage.stock = { ...emptyStock(), ...(storage.stock ?? {}) };
+
+    RESOURCE_KINDS.forEach((kind) => {
+      const amount = remaining[kind.id] ?? 0;
+
+      if (amount <= 0 || free <= 0) return;
+
+      const put = Math.min(amount, free);
+
+      storage.stock[kind.id] = (storage.stock[kind.id] ?? 0) + put;
+      remaining[kind.id] = amount - put;
+      free -= put;
+    });
+  });
+
+  return remaining;
+};
+
 // Хватает ли группе ресурсов на цену
 export const canGroupAfford = (buildings, group, cost) =>
   canAfford(groupStockTotals(buildings, group), cost);

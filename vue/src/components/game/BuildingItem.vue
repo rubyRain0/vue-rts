@@ -13,7 +13,6 @@
 <script setup>
 import { computed } from 'vue';
 import { useStore } from 'vuex';
-import { groupById } from '@/config/game';
 
 const props = defineProps({
   building: { type: Object, required: true }
@@ -37,7 +36,8 @@ const style = computed(() => {
     top: `${b.position.y - height / 2}px`,
     width: `${width}px`,
     height: `${height}px`,
-    background: groupById(b.group).color
+    // Цвет — цвет фракции из сценария: смена цвета в редакторе видна сразу
+    background: store.getters['map/groupInfo'](b.group).color
   };
 });
 

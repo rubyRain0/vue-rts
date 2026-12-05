@@ -53,14 +53,20 @@ import BuildingItem from "./BuildingItem.vue";
 import ResourceItem from "./ResourceItem.vue";
 import {
   GRID_STEP,
-  MAP_SIZE,
   ISO_ROTATION_DEG,
   ISO_SCALE_Y,
   Z_INDEX,
 } from "@/config/game";
+import { useWorldSize } from "@/utils/worldConfig";
 import TerrainLayer from "./terrain/TerrainLayer.vue";
 
+// Превью постановки из редактора карты: { x, y, width, height, valid }
+const props = defineProps({
+  preview: { type: Object, default: null },
+});
+
 const store = useStore();
+const { mapSize } = useWorldSize();
 const units = computed(() => store.state.map.units);
 const buildings = computed(() => store.state.map.buildings);
 const resources = computed(() => store.state.map.resources);
@@ -124,15 +130,18 @@ const worldStyle = computed(() => {
 });
 
 const groundStyle = computed(() => ({
-  left: `${-MAP_SIZE / 2}px`,
-  top: `${-MAP_SIZE / 2}px`,
-  width: `${MAP_SIZE}px`,
-  height: `${MAP_SIZE}px`,
+  left: `${-mapSize.value / 2}px`,
+  top: `${-mapSize.value / 2}px`,
+  width: `${mapSize.value}px`,
+  height: `${mapSize.value}px`,
   backgroundSize: `${GRID_STEP}px ${GRID_STEP}px`,
 }));
 
-// Призрак здания под курсором в режиме строительства
+// Призрак здания под курсором в режиме строительства.
+// Редактор карты передаёт свой превью через prop
 const ghost = computed(() => {
+  if (props.preview) return props.preview;
+
   const type = store.state.game.buildType;
   if (!type) return null;
 

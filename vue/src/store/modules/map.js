@@ -4,19 +4,21 @@ import {
   ATTACK_RANGE,
   GATHER_RANGE,
   UNIT_TYPES,
-  MAP_SIZE,
   EDGE_PADDING,
   GRID_STEP,
   BUILDING_TYPES,
   TERRAIN_TYPES,
-  groupById,
+  GROUP_LIST,
   MOVEMENT_TYPES,
   RESOURCE_KINDS,
   resourceTypeById,
   resourceKindById,
 } from "@/config/game";
+import { getMapSize, setMapTiles } from "@/utils/worldConfig";
+import { fillTerrain } from "@/utils/terrainGrid";
 import { getTerrainAt } from "@/utils/terrain";
 import { buildPath, buildAttackPath, ATTACK_SLOTS } from "@/utils/pathfinding";
+import { normalizeScenario } from "@/utils/scenario";
 import {
   emptyStock,
   groupStockTotals,
@@ -25,13 +27,19 @@ import {
   costLabel,
   splitPayment,
   groupStorages,
+  distributeToStorages,
 } from "@/utils/economy";
 import { useIsoMath } from "@/composables/useIsoMath";
 
 const { worldToScreen } = useIsoMath();
 
-const LIMIT = MAP_SIZE / 2 - UNIT_RADIUS - EDGE_PADDING;
-const clamp = (v) => Math.max(-LIMIT, Math.min(LIMIT, v));
+// Границы мира: карта квадратная, её размер задаётся сценарием
+const worldLimit = () => getMapSize() / 2 - UNIT_RADIUS - EDGE_PADDING;
+const clamp = (v) => {
+  const limit = worldLimit();
+
+  return Math.max(-limit, Math.min(limit, v));
+};
 
 // Пауза перед повторным поиском пути к цели атаки, если путь найти не удалось
 const REPATH_DELAY = 0.4;
@@ -48,6 +56,10 @@ const buildingType = (type) => BUILDING_TYPES.find((b) => b.type === type);
 // Описание типа юнита по его id: 'swordsman', 'worker' и т.д.
 const unitTypeByType = (type) =>
   Object.values(UNIT_TYPES).find((item) => item.type === type);
+
+// Подпись группы: фракции приходят из сценария, неизвестная даёт нейтральную
+const groupLabelOf = (groups, id) =>
+  (groups.find((group) => group.id === id) ?? GROUP_LIST[0]).label;
 
 let nextUnitId = 1;
 let nextBuildingId = 1;
@@ -586,12 +598,21 @@ export default {
     buildings: [],
     // Объекты с ресурсами: лес, камень, руда, золото
     resources: [],
+    // Фракции текущего сценария: id, подпись, цвет и стартовые ресурсы.
+    // До загрузки сценария это стандартный набор из конфигурации
+    groups: GROUP_LIST.map((group) => ({ ...group, resources: {} })),
+    // Фракции, у которых на старте были объекты: по ним считается победа
+    activeGroups: [],
   }),
 
   getters: {
     getUnitById: (state) => (id) => state.units.find((u) => u.id === id),
     getBuildings: (state) => state.buildings,
     getResources: (state) => state.resources,
+    // Фракции сценария: ими пользуются панели и цвета юнитов
+    getGroups: (state) => state.groups,
+    groupInfo: (state) => (id) =>
+      state.groups.find((group) => group.id === id) || GROUP_LIST[0],
     getResourceById: (state) => (id) =>
       state.resources.find((item) => item.id === id) || null,
     getTerrainAt:
@@ -603,7 +624,7 @@ export default {
       const units = state.units.filter((u) => unitIds.includes(u.id));
       if (units.length === 0) return [];
       return units.map((u) => [
-        { label: "Группа", value: groupById(u.group).label },
+        { label: "Группа", value: groupLabelOf(state.groups, u.group) },
         { label: "Тип", value: u.label },
         { label: "Здоровье", value: `${u.hp} / ${u.maxHp}` },
         { label: "Сила", value: u.strength },
@@ -690,7 +711,7 @@ export default {
       if (!b) return null;
 
       const rows = [
-        { label: "Группа", value: groupById(b.group).label },
+        { label: "Группа", value: groupLabelOf(state.groups, b.group) },
         { label: "Здоровье", value: `${b.hp} / ${b.maxHp}` },
       ];
 
@@ -749,7 +770,7 @@ export default {
         bottom: c.y + halfHeight,
       };
 
-      const limit = MAP_SIZE / 2;
+      const limit = getMapSize() / 2;
 
       // Проверка границ карты
       if (
@@ -824,6 +845,19 @@ export default {
     // Пул ресурсов группы: сумма запаса всех её складов
     getGroupStock: (state) => (group) =>
       groupStockTotals(state.buildings, group),
+
+    // Вместимость складов группы: редактор проверяет, влезут ли стартовые ресурсы
+    getGroupStorageInfo: (state) => (group) => {
+      const storages = groupStorages(state.buildings, group);
+
+      return {
+        storages: storages.length,
+        capacity: storages.reduce(
+          (sum, storage) => sum + (storage.capacity ?? 0),
+          0,
+        ),
+      };
+    },
 
     // Сколько ресурсов не хватает группе на цену: {} - хватает
     getMissingFor: (state) => (group, cost) =>
@@ -1211,6 +1245,38 @@ export default {
       state.units.push(newUnit);
     },
 
+    // Фракции сценария: редактор задаёт список целиком
+    SET_GROUPS: (state, groups) => {
+      state.groups = groups;
+    },
+
+    // Фракции, которые реально есть на карте: по ним считается победа
+    SET_ACTIVE_GROUPS: (state, groups) => {
+      state.activeGroups = groups;
+    },
+
+    // Стартовые ресурсы группы: раскладываются по её складам.
+    // Излишек, который не влез в склады, отбрасывается
+    CREDIT_GROUP_RESOURCES: (state, { group, amounts }) => {
+      const storages = groupStorages(state.buildings, group);
+
+      if (storages.length === 0) return;
+
+      distributeToStorages(storages, amounts);
+    },
+
+    REMOVE_UNIT: (state, id) => {
+      state.units = state.units.filter((unit) => unit.id !== id);
+    },
+
+    REMOVE_BUILDING: (state, id) => {
+      state.buildings = state.buildings.filter((item) => item.id !== id);
+    },
+
+    REMOVE_RESOURCE: (state, id) => {
+      state.resources = state.resources.filter((item) => item.id !== id);
+    },
+
     CLEAR_MAP: (state) => {
       state.units = [];
       state.buildings = [];
@@ -1235,8 +1301,11 @@ export default {
       });
     },
 
-    loadScenario: ({ commit, dispatch }, scenario) => {
-      if (!scenario) return;
+    loadScenario: ({ state, commit, dispatch }, rawScenario) => {
+      if (!rawScenario) return;
+
+      // Сценарии редактора и встроенные приводятся к одному виду
+      const scenario = normalizeScenario(rawScenario);
 
       commit(
         "game/SET_GAME_RESULT",
@@ -1248,19 +1317,23 @@ export default {
         { root: true },
       );
 
+      // Размер карты и местность задаются до создания объектов:
+      // от них зависят границы мира, сетка поиска пути и места спавна
+      setMapTiles(scenario.tiles);
+      fillTerrain(scenario.terrain);
+
       commit("CLEAR_MAP");
+      commit("SET_GROUPS", scenario.groups);
 
       // Создаём юнитов с новыми ID.
-      scenario.units.forEach(([x, y, group, movementType, unitType]) => {
-        const selectedUnitType = unitType
-          ? Object.values(UNIT_TYPES).find((item) => item.type === unitType)
-          : UNIT_TYPES.SWORDSMAN;
+      scenario.units.forEach(({ x, y, group, movementType, type }) => {
+        const selectedUnitType = type ? unitTypeByType(type) : null;
 
         commit("ADD_UNIT", {
           position: { x: x * GRID_STEP, y: y * GRID_STEP },
           group,
-          movementType,
-          unitType: selectedUnitType,
+          movementType: movementType ?? MOVEMENT_TYPES.LAND,
+          unitType: selectedUnitType ?? UNIT_TYPES.SWORDSMAN,
         });
       });
 
@@ -1295,9 +1368,26 @@ export default {
       });
 
       // Создаём объекты с ресурсами: лес, камень, руда и золото.
-      (scenario.resources ?? []).forEach(({ type, x, y }) => {
+      scenario.resources.forEach(({ type, x, y }) => {
         commit("ADD_RESOURCE", { type, x, y });
       });
+
+      // Стартовые ресурсы фракций лежат в их складах: что не влезло - отбрасываем
+      scenario.groups.forEach((group) => {
+        commit("CREDIT_GROUP_RESOURCES", {
+          group: group.id,
+          amounts: group.resources,
+        });
+      });
+
+      // Победа считается только по фракциям, которые есть на карте:
+      // карта с одной фракцией не заканчивается сразу после старта
+      commit("SET_ACTIVE_GROUPS", [
+        ...new Set([
+          ...state.units.map((item) => item.group),
+          ...state.buildings.map((item) => item.group),
+        ]),
+      ]);
 
       dispatch("checkGameResult");
     },
@@ -1774,21 +1864,27 @@ export default {
 
     checkGameResult: ({ state, rootState, commit }) => {
       if (rootState.game.isGameOver) return;
+      // В редакторе карты пустая карта не считается концом игры
+      if (rootState.game.mode === "editor") return;
+
+      // Карта, где изначально была одна фракция, не заканчивается сразу
+      if (state.activeGroups.length <= 1) return;
 
       const aliveGroups = new Set([
         ...state.units.map((unit) => unit.group),
         ...state.buildings.map((building) => building.group),
       ]);
 
-      if (aliveGroups.size <= 1) {
-        const winnerGroup = aliveGroups.size === 1 ? [...aliveGroups][0] : null;
+      // Считаем только фракции, которые были на карте на старте
+      const alive = state.activeGroups.filter((group) => aliveGroups.has(group));
 
+      if (alive.length <= 1) {
         commit(
           "game/SET_GAME_RESULT",
           {
             isGameOver: true,
-            winnerGroup,
-            isDraw: aliveGroups.size === 0,
+            winnerGroup: alive[0] ?? null,
+            isDraw: alive.length === 0,
           },
           { root: true },
         );

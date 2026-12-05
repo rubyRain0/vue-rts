@@ -7,7 +7,10 @@ export default {
 
   actions: {
     run: ({ dispatch, commit, rootState }, dt) => {
-      const isPaused = rootState.game.isPaused;
+      // В редакторе карты мир статичен: камера и отрисовка работают,
+      // симуляция юнитов и событий нет
+      const isPaused =
+        rootState.game.isPaused || rootState.game.mode === "editor";
 
       // Игровое время останавливается на паузе.
       commit("game/SET_FRAME", isPaused ? 0 : dt, { root: true });

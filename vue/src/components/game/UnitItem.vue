@@ -18,7 +18,7 @@
 <script setup>
 import { computed } from 'vue';
 import { useStore } from 'vuex';
-import { UNIT_RADIUS, groupById, resourceKindById } from '@/config/game';
+import { UNIT_RADIUS, resourceKindById } from '@/config/game';
 
 const props = defineProps({
   unit: { type: Object, required: true }
@@ -34,8 +34,8 @@ const isFocused = computed(
 const isGatherer = computed(() => Boolean(props.unit.gatherer));
 // Рабочий занят объектом с ресурсами
 const isWorking = computed(() => Boolean(props.unit.gatherTarget));
-// Фон юнита — цвет его группы
-const color = computed(() => groupById(props.unit.group).color);
+// Цвет модели — цвет фракции из сценария
+const color = computed(() => store.getters['map/groupInfo'](props.unit.group).color);
 
 // Груз в руках: доля заполнения круга цветом добываемого ресурса
 const cargoStyle = computed(() => {

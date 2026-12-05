@@ -1,118 +1,175 @@
+import { GROUP_LIST, MOVEMENT_TYPES } from '@/config/game';
+import { LAKE_TERRAIN } from '@/config/terrain';
+
+/**
+ * Встроенные сценарии. Формат тот же, что у карт из редактора:
+ * квадратная карта `tiles`x`tiles` секций, местность рядами,
+ * фракции со стартовыми ресурсами и объекты в клетках карты.
+ */
+
+const LAND = MOVEMENT_TYPES.LAND;
+const WATER = MOVEMENT_TYPES.WATER;
+
+// Фракция сценария: подпись и цвет из стандартного набора,
+// resources — стартовые ресурсы, которые при загрузке лягут в её склады
+const faction = (id, resources = {}) => {
+  const preset = GROUP_LIST.find((group) => group.id === id) ?? GROUP_LIST[0];
+
+  return { id: preset.id, label: preset.label, color: preset.color, resources };
+};
+
+// Юнит сценария: координаты в клетках карты
+const unit = (x, y, group, type = 'swordsman', movementType = LAND) => ({
+  x,
+  y,
+  group,
+  type,
+  movementType,
+});
+
+const building = (type, x, y, group, orientation = 'vertical') => ({
+  type,
+  x,
+  y,
+  group,
+  orientation,
+});
+
+const resource = (type, x, y) => ({ type, x, y });
+
+// Стартовый запас фракции: помещается в один склад (500 единиц)
+const START_STOCK = { wood: 200, stone: 120, ore: 60, gold: 20 };
+
 export const SCENARIOS = [
   {
     id: "three_factions",
     name: "Столкновение трёх групп",
+    tiles: 30,
+    terrain: LAKE_TERRAIN,
+    groups: [
+      faction("group1", START_STOCK),
+      faction("group2", START_STOCK),
+      faction("group3", START_STOCK),
+    ],
+
     units: [
       // Белая группа
-      [-8, -10, "group1", "land", "swordsman"],
-      [-7, -10, "group1", "land", "archer"],
-      [-8, -9, "group1", "land", "heavy"],
-      [-6, -11, "group1", "land", "worker"],
-      [-5, -11, "group1", "land", "worker"],
-      [-3, -6, "group1", "water"],
+      unit(-8, -10, "group1"),
+      unit(-7, -10, "group1", "archer"),
+      unit(-8, -9, "group1", "heavy"),
+      unit(-6, -11, "group1", "worker"),
+      unit(-5, -11, "group1", "worker"),
+      unit(-3, -6, "group1", "swordsman", WATER),
 
       // Красная группа
-      [8, -12, "group2", "land", "swordsman"],
-      [9, -12, "group2", "land", "archer"],
-      [9, -11, "group2", "land", "heavy"],
-      [7, -12, "group2", "land", "worker"],
-      [7, -11, "group2", "land", "worker"],
-      [6, -5, "group2", "water"],
+      unit(8, -12, "group2"),
+      unit(9, -12, "group2", "archer"),
+      unit(9, -11, "group2", "heavy"),
+      unit(7, -12, "group2", "worker"),
+      unit(7, -11, "group2", "worker"),
+      unit(6, -5, "group2", "swordsman", WATER),
 
       // Синяя группа
-      [-8, 8, "group3", "land", "swordsman"],
-      [-7, 8, "group3", "land", "archer"],
-      [-8, 9, "group3", "land", "heavy"],
-      [-6, 8, "group3", "land", "worker"],
-      [-6, 9, "group3", "land", "worker"],
-      [-5, 5, "group3", "water"],
+      unit(-8, 8, "group3"),
+      unit(-7, 8, "group3", "archer"),
+      unit(-8, 9, "group3", "heavy"),
+      unit(-6, 8, "group3", "worker"),
+      unit(-6, 9, "group3", "worker"),
+      unit(-5, 5, "group3", "swordsman", WATER),
     ],
 
     buildings: [
       // Белая группа
-      { type: "barrack", x: -11, y: -13, group: "group1" },
-      { type: "house", x: -9, y: -13, group: "group1" },
-      { type: "storage", x: -7, y: -14, group: "group1" },
-      { type: "ship", x: -6, y: -5, group: "group1", orientation: "horizontal" },
+      building("barrack", -11, -13, "group1"),
+      building("house", -9, -13, "group1"),
+      building("storage", -7, -14, "group1"),
+      building("ship", -6, -5, "group1", "horizontal"),
 
       // Красная группа
-      { type: "barrack", x: 11, y: -13, group: "group2" },
-      { type: "house", x: 11, y: -10, group: "group2" },
-      { type: "storage", x: 10, y: -8, group: "group2" },
-      { type: "ship", x: 6, y: -4, group: "group2" },
+      building("barrack", 11, -13, "group2"),
+      building("house", 11, -10, "group2"),
+      building("storage", 10, -8, "group2"),
+      building("ship", 6, -4, "group2"),
 
       // Синяя группа
-      { type: "barrack", x: -13, y: 11, group: "group3" },
-      { type: "fort", x: -10, y: 11, group: "group3" },
-      { type: "storage", x: -11, y: 8, group: "group3" },
-      { type: "ship", x: -4, y: 5, group: "group3", orientation: "horizontal" },
+      building("barrack", -13, 11, "group3"),
+      building("fort", -10, 11, "group3"),
+      building("storage", -11, 8, "group3"),
+      building("ship", -4, 5, "group3", "horizontal"),
     ],
 
     // Объекты с ресурсами: лес, камень, руда и золото у каждой базы
     resources: [
-      { type: "wood", x: -4, y: -14 },
-      { type: "stone", x: -11, y: -10 },
-      { type: "ore", x: -12, y: -8 },
-      { type: "gold", x: -9, y: -8 },
+      resource("wood", -4, -14),
+      resource("stone", -11, -10),
+      resource("ore", -12, -8),
+      resource("gold", -9, -8),
 
-      { type: "wood", x: 4, y: -13 },
-      { type: "stone", x: 5, y: -10 },
-      { type: "ore", x: 8, y: -14 },
-      { type: "gold", x: 13, y: -9 },
+      resource("wood", 4, -13),
+      resource("stone", 5, -10),
+      resource("ore", 8, -14),
+      resource("gold", 13, -9),
 
-      { type: "wood", x: -14, y: 7 },
-      { type: "stone", x: -6, y: 13 },
-      { type: "ore", x: -3, y: 9 },
-      { type: "gold", x: 0, y: 10 },
+      resource("wood", -14, 7),
+      resource("stone", -6, 13),
+      resource("ore", -3, 9),
+      resource("gold", 0, 10),
     ],
   },
+
   {
     id: "two_factions",
     name: "Противостояние",
+    tiles: 30,
+    terrain: LAKE_TERRAIN,
+    groups: [faction("group1", START_STOCK), faction("group2", START_STOCK)],
+
     units: [
-      [-9, 9, "group1", "land", "swordsman"],
-      [-8, 9, "group1", "land", "archer"],
-      [-9, 10, "group1", "land", "heavy"],
-      [-8, 10, "group1", "land", "archer"],
-      [-7, 10, "group1", "land", "swordsman"],
-      [-6, 11, "group1", "land", "worker"],
-      [-5, 11, "group1", "land", "worker"],
-      [-4, 2, "group1", "water", "swordsman"],
+      unit(-9, 9, "group1"),
+      unit(-8, 9, "group1", "archer"),
+      unit(-9, 10, "group1", "heavy"),
+      unit(-8, 10, "group1", "archer"),
+      unit(-7, 10, "group1"),
+      unit(-6, 11, "group1", "worker"),
+      unit(-5, 11, "group1", "worker"),
+      unit(-4, 2, "group1", "swordsman", WATER),
 
-      [9, -9, "group2", "land", "swordsman"],
-      [8, -9, "group2", "land", "archer"],
-      [9, -10, "group2", "land", "heavy"],
-      [8, -10, "group2", "land", "archer"],
-      [7, -10, "group2", "land", "swordsman"],
-      [5, -11, "group2", "land", "worker"],
-      [4, -11, "group2", "land", "worker"],
-      [4, -2, "group2", "water", "swordsman"],
+      unit(9, -9, "group2"),
+      unit(8, -9, "group2", "archer"),
+      unit(9, -10, "group2", "heavy"),
+      unit(8, -10, "group2", "archer"),
+      unit(7, -10, "group2"),
+      unit(5, -11, "group2", "worker"),
+      unit(4, -11, "group2", "worker"),
+      unit(4, -2, "group2", "swordsman", WATER),
     ],
-    buildings: [
-      { type: "barrack", x: -13, y: 11, group: "group1" },
-      { type: "house", x: -12, y: 9, group: "group1" },
-      { type: "fort", x: -10, y: 11, group: "group1" },
-      { type: "storage", x: -4, y: 11, group: "group1" },
-      { type: "ship", x: -6, y: 0, group: "group1" },
 
-      { type: "barrack", x: 11, y: -13, group: "group2" },
-      { type: "house", x: 11, y: -10, group: "group2" },
-      { type: "fort", x: 7, y: -14, group: "group2" },
-      { type: "storage", x: 4, y: -14, group: "group2" },
-      { type: "ship", x: 5, y: -2, group: "group2" },
+    buildings: [
+      building("barrack", -13, 11, "group1"),
+      building("house", -12, 9, "group1"),
+      building("fort", -10, 11, "group1"),
+      building("storage", -4, 11, "group1"),
+      building("ship", -6, 0, "group1"),
+
+      building("barrack", 11, -13, "group2"),
+      building("house", 11, -10, "group2"),
+      building("fort", 7, -14, "group2"),
+      building("storage", 4, -14, "group2"),
+      building("ship", 5, -2, "group2"),
     ],
 
     // Объекты с ресурсами: лес, камень, руда и золото у каждой базы
     resources: [
-      { type: "wood", x: -6, y: 8 },
-      { type: "stone", x: -6, y: 12 },
-      { type: "ore", x: -1, y: 11 },
-      { type: "gold", x: -12, y: 6 },
+      resource("wood", -6, 8),
+      resource("stone", -6, 12),
+      resource("ore", -1, 11),
+      resource("gold", -12, 6),
 
-      { type: "wood", x: 1, y: -14 },
-      { type: "stone", x: 12, y: -6 },
-      { type: "ore", x: 3, y: -9 },
-      { type: "gold", x: 12, y: -3 },
+      resource("wood", 1, -14),
+      resource("stone", 12, -6),
+      resource("ore", 3, -9),
+      resource("gold", 12, -3),
     ],
   },
 ];
+

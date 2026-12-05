@@ -70,22 +70,23 @@ import {
   BUILDING_TYPES,
   BUILD_ICON_TILE,
   Z_INDEX,
-  GROUP_LIST,
   RESOURCE_KINDS,
-  groupById,
 } from "@/config/game";
 import { costLabel } from "@/utils/economy";
 
 const store = useStore();
 const types = BUILDING_TYPES;
-const groups = GROUP_LIST;
+// Фракции сценария: свои и вражеские группы для выбора постройки
+const groups = computed(() => store.getters["map/getGroups"]);
 const style = { zIndex: Z_INDEX.BUILD_PANEL };
 
 // Группа, от имени которой ставится здание
 const buildGroup = computed(() => store.state.game.buildGroup);
 const buildType = computed(() => store.state.game.buildType);
 const buildOrientation = computed(() => store.state.game.buildOrientation);
-const groupColor = computed(() => groupById(buildGroup.value).color);
+const groupColor = computed(() =>
+  store.getters["map/groupInfo"](buildGroup.value).color,
+);
 
 const isActive = (type) => store.state.game.buildType === type;
 
@@ -154,6 +155,7 @@ const onPick = (type) => store.dispatch("events/pickBuilding", type);
 
   &__groups {
     display: flex;
+    flex-wrap: wrap;
     gap: 6px;
     margin-bottom: 8px;
   }

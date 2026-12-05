@@ -70,7 +70,7 @@
 
         <select v-model="selectedScenarioId" class="game-viewport__select">
           <option
-            v-for="scenario in SCENARIOS"
+            v-for="scenario in scenarioOptions"
             :key="scenario.id"
             :value="scenario.id"
           >
@@ -83,6 +83,10 @@
           @click="startScenario()"
         >
           Начать игру
+        </button>
+
+        <button class="game-viewport__action" @click="openEditor">
+          Редактор карты
         </button>
       </div>
     </div>
@@ -106,6 +110,10 @@
 
         <button class="game-viewport__action" @click="openScenarioMenu">
           Выбрать сценарий
+        </button>
+
+        <button class="game-viewport__action" @click="openEditor">
+          Редактор карты
         </button>
       </div>
     </div>
@@ -154,30 +162,42 @@ import { Z_INDEX, HEALTH_BAR } from "@/config/game";
 import { SCENARIOS } from "@/config/scenarios";
 
 const store = useStore();
+// Встроенные сценарии и карты, сохранённые в редакторе
+const savedScenarios = computed(() => store.state.editor.saved);
+const scenarioOptions = computed(() => [...SCENARIOS, ...savedScenarios.value]);
+
 const selectedScenarioId = ref(SCENARIOS[0].id);
 const currentScenarioId = ref(null);
 
 const showScenarioMenu = ref(true);
 const showPauseMenu = ref(false);
 
-const currentScenario = computed(() =>
-  SCENARIOS.find((item) => item.id === selectedScenarioId.value),
-);
+// Название в шапке: текущая игра, а до старта — выбранный сценарий
+const currentScenario = computed(() => {
+  const id = currentScenarioId.value ?? selectedScenarioId.value;
 
-const startScenario = (scenarioId = selectedScenarioId.value) => {
-  const scenario = SCENARIOS.find((item) => item.id === scenarioId);
+  return scenarioOptions.value.find((item) => item.id === id) ?? null;
+});
 
+// Запуск сценария: карта грузится целиком, включая размер и местность
+const startScenarioObject = (scenario) => {
   if (!scenario) return;
-
-  selectedScenarioId.value = scenario.id;
-  currentScenarioId.value = scenario.id;
 
   store.dispatch("events/clearEvents");
   store.dispatch("game/resetForScenario");
   store.dispatch("map/loadScenario", scenario);
 
+  selectedScenarioId.value = scenario.id;
+  currentScenarioId.value = scenario.id;
+
   showScenarioMenu.value = false;
   showPauseMenu.value = false;
+};
+
+const startScenario = (scenarioId = selectedScenarioId.value) => {
+  startScenarioObject(
+    scenarioOptions.value.find((item) => item.id === scenarioId),
+  );
 };
 
 const togglePause = () => {
@@ -187,11 +207,19 @@ const togglePause = () => {
 const openScenarioMenu = () => {
   store.dispatch("events/clearEvents");
   store.dispatch("game/resetForScenario");
+  // Список карт редактора мог измениться
+  store.dispatch("editor/refreshSaved");
 
   store.dispatch("game/setPaused", true);
 
   showScenarioMenu.value = true;
   showPauseMenu.value = false;
+};
+
+// Переход в редактор карты
+const openEditor = () => {
+  store.dispatch("events/clearEvents");
+  store.dispatch("game/setMode", "editor");
 };
 
 const resumeGame = () => {
@@ -321,6 +349,16 @@ onMounted(() => {
   window.addEventListener("keyup", onKeyUp);
   window.addEventListener("resize", updateViewport);
   updateViewport();
+
+  // Список карт редактора и сценарий, переданный из редактора при запуске
+  store.dispatch("editor/refreshSaved");
+
+  const pending = store.state.game.pendingScenario;
+
+  if (pending) {
+    store.dispatch("game/setPendingScenario", null);
+    startScenarioObject(pending);
+  }
 });
 
 onUnmounted(() => {

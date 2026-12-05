@@ -61,6 +61,11 @@ export default {
     frame: { dt: 0, time: 0 },
     // Статус паузы
     isPaused: false,
+    // Режим приложения: игра или редактор карты
+    mode: "play",
+    // Сценарий, который нужно запустить сразу после смены режима
+    // (редактор передаёт так только что нарисованную карту)
+    pendingScenario: null,
     // Состояние игры
     isGameOver: false,
     winnerGroup: null,
@@ -164,6 +169,14 @@ export default {
 
     SET_PAUSED: (state, value) => {
       state.isPaused = value;
+    },
+
+    SET_MODE: (state, mode) => {
+      state.mode = mode === "editor" ? "editor" : "play";
+    },
+
+    SET_PENDING_SCENARIO: (state, scenario) => {
+      state.pendingScenario = scenario;
     },
 
     SET_KEY: (state, { key, pressed }) => {
@@ -297,6 +310,16 @@ export default {
 
     setPaused: ({ commit }, value) => {
       commit("SET_PAUSED", value);
+    },
+
+    // Переключение режима приложения: игра или редактор карты
+    setMode: ({ commit }, mode) => {
+      commit("SET_MODE", mode);
+    },
+
+    // Сценарий, который вьюпорт игры запустит сразу после монтирования
+    setPendingScenario: ({ commit }, scenario) => {
+      commit("SET_PENDING_SCENARIO", scenario);
     },
 
     resetForScenario: ({ commit }) => {

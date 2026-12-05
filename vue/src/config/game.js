@@ -2,13 +2,28 @@ export const GRID_STEP = 48;
 export const ISO_ROTATION_DEG = 45;
 export const ISO_SCALE_Y = 0.5;
 
-export const MAP_TILES = 30;
-export const MAP_SIZE = MAP_TILES * GRID_STEP;
+// Размер карты задаётся при создании сценария в редакторе: N секций на сторону.
+// Секция — одна клетка местности размером GRID_STEP, карта всегда квадратная.
+// Текущий размер мира живёт в utils/worldConfig.js
+export const DEFAULT_MAP_TILES = 30;
+export const MIN_MAP_TILES = 12;
+export const MAX_MAP_TILES = 48;
 
 // Типы местности
 export const TERRAIN_TYPES = {
   LAND: 'land',
   WATER: 'water'
+};
+
+// Символы местности для хранения карты в сценарии: строка символов на ряд
+export const TERRAIN_CHARS = {
+  [TERRAIN_TYPES.LAND]: 'g',
+  [TERRAIN_TYPES.WATER]: 'w',
+};
+
+export const TERRAIN_BY_CHAR = {
+  g: TERRAIN_TYPES.LAND,
+  w: TERRAIN_TYPES.WATER,
 };
 
 export const MOVEMENT_TYPES = {
@@ -34,10 +49,14 @@ export const GATHER_RANGE = ATTACK_RANGE;
 export const UNIT_SPEED = 150;
 export const EDGE_PADDING = 8;
 
+// Палитра фракций: редактор карт выбирает из неё 2-5 фракций,
+// подписи и цвета редактируются уже в самой карте
 export const GROUP_LIST = [
   { id: "group1", label: "Группа 1", color: "#e0e0e0" },
   { id: "group2", label: "Группа 2", color: "#c0635a" },
   { id: "group3", label: "Группа 3", color: "#5a8ec0" },
+  { id: "group4", label: "Группа 4", color: "#a87fc0" },
+  { id: "group5", label: "Группа 5", color: "#e0913f" },
 ];
 
 // Безопасный доступ к группе: неизвестный id даёт нейтральный вид
