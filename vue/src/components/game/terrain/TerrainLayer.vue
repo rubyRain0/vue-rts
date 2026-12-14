@@ -1,9 +1,10 @@
 <template>
   <svg
     class="terrain-layer"
-    :width="MAP_SIZE"
-    :height="MAP_SIZE"
-    :viewBox="`0 0 ${MAP_SIZE} ${MAP_SIZE}`"
+    :style="layerStyle"
+    :width="mapSize"
+    :height="mapSize"
+    :viewBox="`0 0 ${mapSize} ${mapSize}`"
     overflow="hidden"
   >
     <defs>
@@ -103,8 +104,8 @@
     <rect
       x="0"
       y="0"
-      :width="MAP_SIZE"
-      :height="MAP_SIZE"
+      :width="mapSize"
+      :height="mapSize"
       fill="#302416"
       filter="url(#soil-patches-dark)"
       opacity="0.9"
@@ -114,15 +115,15 @@
     <rect
       x="0"
       y="0"
-      :width="MAP_SIZE"
-      :height="MAP_SIZE"
+      :width="mapSize"
+      :height="mapSize"
       fill="#6b5733"
       filter="url(#soil-patches)"
       opacity="0.7"
     />
     <!-- Кустарники -->
     <BushLayer
-      :map-size="MAP_SIZE"
+      :map-size="mapSize"
       :water-paths="waterPaths"
     />
 
@@ -182,8 +183,8 @@
       <rect
         x="0"
         y="0"
-        :width="MAP_SIZE"
-        :height="MAP_SIZE"
+        :width="mapSize"
+        :height="mapSize"
         fill="url(#water-depth)"
         opacity="0.55"
       />
@@ -192,8 +193,8 @@
       <rect
         x="0"
         y="0"
-        :width="MAP_SIZE"
-        :height="MAP_SIZE"
+        :width="mapSize"
+        :height="mapSize"
         fill="#397da5"
         filter="url(#water-texture)"
         opacity="0.22"
@@ -203,19 +204,25 @@
 </template>
 
 <script setup>
-import { MAP_SIZE, TERRAIN_COLORS } from '@/config/game';
+import { computed } from 'vue';
+import { TERRAIN_COLORS } from '@/config/game';
 import { getWaterContours } from '@/utils/terrainGrid';
+import { useWorldSize } from '@/utils/worldConfig';
 import BushLayer from './BushLayer.vue';
 
-const terrainPath = (points) => {
+// Размер карты задаётся сценарием, а не константой конфигурации
+const { mapSize, terrainVersion } = useWorldSize();
+
+// Контур воды в координатах SVG: мир смещён так, что его центр — в нуле
+const terrainPath = (points, size) => {
   const coords = points.map(([x, y]) => ({
-    x: x + MAP_SIZE / 2,
-    y: y + MAP_SIZE / 2
+    x: x + size / 2,
+    y: y + size / 2
   }));
 
   const isEdgePoint = (p) =>
-    p.x <= 0 || p.x >= MAP_SIZE ||
-    p.y <= 0 || p.y >= MAP_SIZE;
+    p.x <= 0 || p.x >= size ||
+    p.y <= 0 || p.y >= size;
 
   const midpoint = (a, b) => ({
     x: (a.x + b.x) / 2,
@@ -233,8 +240,8 @@ const terrainPath = (points) => {
     const middle = midpoint(current, next);
 
     const sameEdge =
-      (current.x === next.x && (current.x === 0 || current.x === MAP_SIZE)) ||
-      (current.y === next.y && (current.y === 0 || current.y === MAP_SIZE));
+      (current.x === next.x && (current.x === 0 || current.x === size)) ||
+      (current.y === next.y && (current.y === 0 || current.y === size));
 
     if (sameEdge) {
       path += ` L ${next.x} ${next.y}`;
@@ -248,18 +255,26 @@ const terrainPath = (points) => {
   return path + ' Z';
 };
 
-const waterContours = getWaterContours();
+// Вода пересчитывается при правке местности в редакторе карты
+const waterPaths = computed(() => {
+  // Зависимость от поколения местности: его увеличивает каждая правка клеток
+  terrainVersion.value;
 
-const waterPaths = waterContours.map((contour) =>
-  terrainPath(contour)
-);
+  return getWaterContours().map((contour) =>
+    terrainPath(contour, mapSize.value)
+  );
+});
+
+// Слой местности прижат к левому верхнему углу карты
+const layerStyle = computed(() => ({
+  left: `${-mapSize.value / 2}px`,
+  top: `${-mapSize.value / 2}px`,
+}));
 </script>
 
 <style scoped lang="scss">
 .terrain-layer {
   position: absolute;
-  left: -720px;
-  top: -720px;
   pointer-events: none;
   overflow: hidden;
 

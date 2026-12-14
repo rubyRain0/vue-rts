@@ -11,6 +11,7 @@ import {
 import { useIsoMath } from "@/composables/useIsoMath";
 
 const { screenToWorld } = useIsoMath();
+let nextAllianceNotificationId = 1;
 
 const RAD = (ISO_ROTATION_DEG * Math.PI) / 180;
 const ISO_COS = Math.cos(RAD);
@@ -28,6 +29,7 @@ const screenDirToWorldDir = (sx, sy) => {
 export default {
   namespaced: true,
   state: () => ({
+    showStats: false,
     camera: { x: 0, y: 0, zoom: DEFAULT_ZOOM },
     viewport: { width: 0, height: 0 },
     selectedUnitIds: [],
@@ -35,6 +37,12 @@ export default {
     focusedUnitId: null,
     // Выбранное здание (клик по постройке)
     selectedBuildingId: null,
+    // Выбранный объект с ресурсами (клик по лесу, камню, руде или золоту)
+    selectedResourceId: null,
+    // Выбранный нейтральный рынок
+    selectedMarketId: null,
+    activeMarketId: null,
+    activeMarketGroupId: null,
     // Зажатые клавиши камеры
     keys: {
       w: false,
@@ -59,14 +67,27 @@ export default {
     frame: { dt: 0, time: 0 },
     // Статус паузы
     isPaused: false,
+    // Режим приложения: игра или редактор карты
+    mode: "play",
+    // Сценарий, который нужно запустить сразу после смены режима
+    // (редактор передаёт так только что нарисованную карту)
+    pendingScenario: null,
     // Состояние игры
     isGameOver: false,
     winnerGroup: null,
     isDraw: false,
+    pendingAllianceProposals: [],
+    allianceNotifications: [],
+    victoryCondition: {
+      type: "annihilation",
+      targetGold: 1000,
+    },
   }),
   getters: {
     isUnitSelected: (state) => (id) => state.selectedUnitIds.includes(id),
     isBuildingSelected: (state) => (id) => state.selectedBuildingId === id,
+    isResourceSelected: (state) => (id) => state.selectedResourceId === id,
+    isMarketSelected: (state) => (id) => state.selectedMarketId === id,
     // Рамка выделения в экранных координатах
     getSelectionRect: (state) => {
       const { start, current, dragged } = state.drag;
@@ -116,14 +137,39 @@ export default {
       state.selectedUnitIds = ids;
       // Новое выделение — просмотр снова начинается со сводки отряда
       state.focusedUnitId = null;
+      // Выделение юнитов снимает выбор объекта ресурсов
+      state.selectedResourceId = null;
+      state.selectedMarketId = null;
       if (ids.length) state.selectedBuildingId = null;
     },
 
     SET_SELECTED_BUILDING: (state, id) => {
       state.selectedBuildingId = id;
+      state.selectedMarketId = null;
       if (id) {
         state.selectedUnitIds = [];
         state.focusedUnitId = null;
+        state.selectedResourceId = null;
+      }
+    },
+
+    SET_SELECTED_RESOURCE: (state, id) => {
+      state.selectedResourceId = id;
+      state.selectedMarketId = null;
+      if (id) {
+        state.selectedUnitIds = [];
+        state.focusedUnitId = null;
+        state.selectedBuildingId = null;
+      }
+    },
+
+    SET_SELECTED_MARKET: (state, id) => {
+      state.selectedMarketId = id;
+      if (id) {
+        state.selectedUnitIds = [];
+        state.focusedUnitId = null;
+        state.selectedBuildingId = null;
+        state.selectedResourceId = null;
       }
     },
 
@@ -149,6 +195,24 @@ export default {
 
     SET_PAUSED: (state, value) => {
       state.isPaused = value;
+    },
+
+    SET_MODE: (state, mode) => {
+      state.mode = mode === "editor" ? "editor" : "play";
+    },
+
+    SET_PENDING_SCENARIO: (state, scenario) => {
+      state.pendingScenario = scenario;
+    },
+
+    OPEN_MARKET: (state, { marketId, groupId }) => {
+      state.activeMarketId = marketId;
+      state.activeMarketGroupId = groupId;
+    },
+
+    CLOSE_MARKET: (state) => {
+      state.activeMarketId = null;
+      state.activeMarketGroupId = null;
     },
 
     SET_KEY: (state, { key, pressed }) => {
@@ -189,6 +253,10 @@ export default {
     RESET_FOR_SCENARIO: (state) => {
       state.selectedUnitIds = [];
       state.selectedBuildingId = null;
+      state.selectedResourceId = null;
+      state.selectedMarketId = null;
+      state.activeMarketId = null;
+      state.activeMarketGroupId = null;
       state.focusedUnitId = null;
 
       state.buildType = null;
@@ -205,6 +273,8 @@ export default {
       state.isGameOver = false;
       state.winnerGroup = null;
       state.isDraw = false;
+      state.pendingAllianceProposals = [];
+      state.allianceNotifications = [];
 
       Object.keys(state.keys).forEach((key) => {
         state.keys[key] = false;
@@ -220,6 +290,11 @@ export default {
       };
 
       state.isPaused = false;
+
+      state.victoryCondition = {
+        type: "annihilation",
+        targetGold: 1000,
+      };
     },
 
     SET_GAME_RESULT: (
@@ -229,6 +304,68 @@ export default {
       state.isGameOver = isGameOver;
       state.winnerGroup = winnerGroup;
       state.isDraw = isDraw;
+    },
+
+    SET_SHOW_STATS: (state, value) => {
+      state.showStats = value;
+    },
+
+    SET_VICTORY_CONDITION: (state, condition) => {
+      state.victoryCondition = {
+        ...condition,
+      };
+    },
+
+    ADD_ALLIANCE_PROPOSAL: (state, proposal) => {
+      const exists = state.pendingAllianceProposals.some(
+        (item) => item.from === proposal.from && item.to === proposal.to,
+      );
+
+      if (!exists) state.pendingAllianceProposals.push(proposal);
+    },
+
+    REMOVE_ALLIANCE_PROPOSAL: (state, { from, to }) => {
+      state.pendingAllianceProposals = state.pendingAllianceProposals.filter(
+        (item) => item.from !== from || item.to !== to,
+      );
+    },
+
+    REMOVE_ALLIANCE_PROPOSALS_BETWEEN: (state, { firstId, secondId }) => {
+      state.pendingAllianceProposals = state.pendingAllianceProposals.filter(
+        (item) =>
+          !(
+            (item.from === firstId && item.to === secondId) ||
+            (item.from === secondId && item.to === firstId)
+          ),
+      );
+    },
+
+    ADD_ALLIANCE_NOTIFICATION: (state, notification) => {
+      state.allianceNotifications.push({
+        ...notification,
+        id: nextAllianceNotificationId++,
+      });
+    },
+
+    REMOVE_ALLIANCE_NOTIFICATION: (state, id) => {
+      state.allianceNotifications = state.allianceNotifications.filter(
+        (notification) => notification.id !== id,
+      );
+    },
+
+    REMOVE_ALLIANCE_NOTIFICATIONS_BETWEEN: (
+      state,
+      { firstId, secondId },
+    ) => {
+      state.allianceNotifications = state.allianceNotifications.filter(
+        (notification) =>
+          !(
+            (notification.strongerId === firstId &&
+              notification.weakerId === secondId) ||
+            (notification.strongerId === secondId &&
+              notification.weakerId === firstId)
+          ),
+      );
     },
   },
   actions: {
@@ -281,6 +418,16 @@ export default {
 
     setPaused: ({ commit }, value) => {
       commit("SET_PAUSED", value);
+    },
+
+    // Переключение режима приложения: игра или редактор карты
+    setMode: ({ commit }, mode) => {
+      commit("SET_MODE", mode);
+    },
+
+    // Сценарий, который вьюпорт игры запустит сразу после монтирования
+    setPendingScenario: ({ commit }, scenario) => {
+      commit("SET_PENDING_SCENARIO", scenario);
     },
 
     resetForScenario: ({ commit }) => {

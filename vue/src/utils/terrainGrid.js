@@ -1,53 +1,116 @@
-import {
-  MAP_TILES,
-  GRID_STEP,
-  TERRAIN_TYPES,
-} from '@/config/game';
+import { GRID_STEP, TERRAIN_TYPES } from '@/config/game';
+import { bumpTerrain, getMapTiles } from '@/utils/worldConfig';
 
-// Клеточная карта: по умолчанию вся территория — суша.
-export const TERRAIN_GRID = Array.from(
-  { length: MAP_TILES },
-  () => Array(MAP_TILES).fill(TERRAIN_TYPES.LAND)
-);
+/**
+ * Клеточная карта мира: создаётся под текущий размер карты.
+ * По умолчанию вся территория — суша, сценарий заливает свою местность.
+ */
+let cells = [];
+let gridTiles = 0;
+let generation = 0;
+
+const createRows = (tiles, type = TERRAIN_TYPES.LAND) =>
+  Array.from({ length: tiles }, () => Array(tiles).fill(type));
+
+// Сетка пересоздаётся при смене размера карты
+const ensureGrid = () => {
+  const tiles = getMapTiles();
+
+  if (gridTiles === tiles && cells.length === tiles) return;
+
+  gridTiles = tiles;
+  cells = createRows(tiles);
+  generation += 1;
+};
+
+// Поколение сетки: меняется при смене размера и при правках местности.
+// По нему кэш поиска пути понимает, что сетку пора пересобрать
+export const getTerrainGeneration = () => {
+  ensureGrid();
+  return generation;
+};
+
+const isInside = (column, row) => {
+  ensureGrid();
+
+  return column >= 0 && column < gridTiles && row >= 0 && row < gridTiles;
+};
 
 /**
  * Получает тип местности конкретной клетки.
  */
 export const getTerrainCell = (column, row) => {
-  if (
-    column < 0 ||
-    column >= MAP_TILES ||
-    row < 0 ||
-    row >= MAP_TILES
-  ) {
-    return null;
-  }
+  if (!isInside(column, row)) return null;
 
-  return TERRAIN_GRID[row][column];
+  return cells[row][column];
 };
 
 /**
  * Изменяет тип местности конкретной клетки.
  */
 export const setTerrainCell = (column, row, type) => {
-  if (
-    column < 0 ||
-    column >= MAP_TILES ||
-    row < 0 ||
-    row >= MAP_TILES
-  ) {
-    return false;
-  }
+  if (!isInside(column, row)) return false;
+  if (cells[row][column] === type) return true;
 
-  TERRAIN_GRID[row][column] = type;
+  cells[row][column] = type;
+  generation += 1;
+  bumpTerrain();
+
   return true;
 };
+
+/**
+ * Заливает всю карту одним типом местности.
+ */
+export const resetTerrain = (type = TERRAIN_TYPES.LAND) => {
+  ensureGrid();
+
+  cells = createRows(gridTiles, type);
+  generation += 1;
+  bumpTerrain();
+};
+
+/**
+ * Заливает местность сценария: массив рядов из типов местности.
+ * Рядов и клеток может быть меньше размера карты — остаток остаётся сушей.
+ */
+export const fillTerrain = (rows = []) => {
+  ensureGrid();
+
+  const next = createRows(gridTiles);
+
+  rows.forEach((row, rowIndex) => {
+    if (rowIndex >= gridTiles) return;
+
+    row.forEach((type, columnIndex) => {
+      if (columnIndex >= gridTiles) return;
+
+      next[rowIndex][columnIndex] = type ?? TERRAIN_TYPES.LAND;
+    });
+  });
+
+  cells = next;
+  generation += 1;
+  bumpTerrain();
+};
+
+/**
+ * Местность в виде массива типов по рядам — для сохранения в сценарий.
+ */
+export const terrainRows = () => {
+  ensureGrid();
+
+  return cells.map((row) => [...row]);
+};
+
 /**
  * Преобразует мировые координаты в координаты клетки.
  */
 export const worldToCell = (x, y) => {
-  const column = Math.floor((x + MAP_TILES * GRID_STEP / 2) / GRID_STEP);
-  const row = Math.floor((y + MAP_TILES * GRID_STEP / 2) / GRID_STEP);
+  ensureGrid();
+
+  const column = Math.floor((x + (gridTiles * GRID_STEP) / 2) / GRID_STEP);
+  const row = Math.floor((y + (gridTiles * GRID_STEP) / 2) / GRID_STEP);
 
   return { column, row };
 };
@@ -56,80 +119,44 @@ export const worldToCell = (x, y) => {
  * Возвращает мировые координаты центра клетки.
  */
 export const cellToWorld = (column, row) => {
+  ensureGrid();
+
   return {
-    x: -MAP_TILES * GRID_STEP / 2 + (column + 0.5) * GRID_STEP,
-    y: -MAP_TILES * GRID_STEP / 2 + (row + 0.5) * GRID_STEP,
+    x: -(gridTiles * GRID_STEP) / 2 + (column + 0.5) * GRID_STEP,
+    y: -(gridTiles * GRID_STEP) / 2 + (row + 0.5) * GRID_STEP,
   };
 };
+
 /**
  * Получает тип местности по мировым координатам.
  */
 export const getTerrainCellAt = (x, y) => {
   const { column, row } = worldToCell(x, y);
+
   return getTerrainCell(column, row);
 };
-/**
- * Заполняет клеточную карту водой по списку координат.
- */
-export const generateLake = (waterCells) => {
-  waterCells.forEach(([column, row]) => {
-    setTerrainCell(column, row, TERRAIN_TYPES.WATER);
-  });
-};
-
-
-// Контур центрального озера.
-// Формат: [строка, начальная колонка, конечная колонка].
-const LAKE_ROW_RANGES = [
-  [8, 11, 19],
-  [9, 9, 21],
-  [10, 8, 22],
-  [11, 7, 22],
-  [12, 7, 23],
-  [13, 7, 23],
-  [14, 6, 23],
-  [15, 6, 23],
-  [16, 6, 23],
-  [17, 7, 23],
-  [18, 7, 22],
-  [19, 8, 22],
-  [20, 9, 21],
-  [21, 11, 19],
-];
-
-// Преобразуем диапазоны в список координат клеток.
-export const LAKE_CELLS = LAKE_ROW_RANGES.flatMap(
-  ([row, start, end]) =>
-    Array.from(
-      { length: end - start + 1 },
-      (_, index) => [start + index, row]
-    )
-);
-
-// Заполняем клетки озера водой.
-generateLake(LAKE_CELLS);
-
 
 /**
  * Проверяет, является ли клетка водной.
  */
-export const isWaterCell = (column, row) => {
-  return getTerrainCell(column, row) === TERRAIN_TYPES.WATER;
-};
+export const isWaterCell = (column, row) =>
+  getTerrainCell(column, row) === TERRAIN_TYPES.WATER;
 
 /**
  * Получает границы всех водных клеток.
  * Возвращает только те стороны клеток, которые соприкасаются с сушей.
  */
 export const getWaterCellEdges = () => {
+  ensureGrid();
+
   const edges = [];
 
-  for (let row = 0; row < MAP_TILES; row++) {
-    for (let column = 0; column < MAP_TILES; column++) {
+  for (let row = 0; row < gridTiles; row++) {
+    for (let column = 0; column < gridTiles; column++) {
       if (!isWaterCell(column, row)) continue;
 
-      const left = -MAP_TILES * GRID_STEP / 2 + column * GRID_STEP;
-      const top = -MAP_TILES * GRID_STEP / 2 + row * GRID_STEP;
+      const left = -(gridTiles * GRID_STEP) / 2 + column * GRID_STEP;
+      const top = -(gridTiles * GRID_STEP) / 2 + row * GRID_STEP;
       const right = left + GRID_STEP;
       const bottom = top + GRID_STEP;
 
@@ -153,7 +180,6 @@ export const getWaterCellEdges = () => {
 
   return edges;
 };
-
 
 /**
  * Соединяет граничные отрезки водных клеток в замкнутые контуры.

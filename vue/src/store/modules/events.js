@@ -1,16 +1,33 @@
 import { EVENT_TYPE, DRAG_THRESHOLD, UNIT_RADIUS } from "@/config/game";
 import { BUILDING_TYPES } from "@/config/game";
 
+
 let nextEventId = 1;
 
-const findTargetAtPosition = (world, units, buildings) => {
-  const unit = units.find((u) => {
-    const distance = Math.hypot(
-      u.position.x - world.x,
-      u.position.y - world.y,
-    );
+// Применённые события: повторный пересчёт кадра не должен применять их дважды,
+// иначе спавн юнитов и списание ресурсов сработают по два раза
+const appliedEventIds = new Set();
+const APPLIED_EVENTS_LIMIT = 512;
 
-    return distance <= UNIT_RADIUS;
+const isApplied = (id) => appliedEventIds.has(id);
+
+const markApplied = (id) => {
+  appliedEventIds.add(id);
+
+  // Держим набор коротким: применённые события уже удалены из очереди
+  if (appliedEventIds.size > APPLIED_EVENTS_LIMIT) {
+    appliedEventIds.delete(appliedEventIds.values().next().value);
+  }
+};
+
+const findTargetAtPosition = (world, units, buildings, resources, markets = []) => {
+  // Небольшой запас к радиусу: модель юнита маленькая, клик не должен быть снайперским
+  const CLICK_PADDING = 3;
+
+  const unit = units.find((u) => {
+    const distance = Math.hypot(u.position.x - world.x, u.position.y - world.y);
+
+    return distance <= UNIT_RADIUS + CLICK_PADDING;
   });
 
   if (unit) return { ...unit, targetType: "unit" };
@@ -27,11 +44,39 @@ const findTargetAtPosition = (world, units, buildings) => {
 
   if (building) return { ...building, targetType: "building" };
 
+  const market = markets.find((item) => {
+    const width = item.width ?? item.size;
+    const height = item.height ?? item.size;
+
+    return (
+      Math.abs(world.x - item.position.x) <= width / 2 &&
+      Math.abs(world.y - item.position.y) <= height / 2
+    );
+  });
+
+  if (market) return { ...market, targetType: "market" };
+
+  // Объекты с ресурсами — цель для добычи рабочих
+  const resource = resources.find((r) => {
+    const width = r.width ?? r.size;
+    const height = r.height ?? r.size;
+
+    return (
+      Math.abs(world.x - r.position.x) <= width / 2 &&
+      Math.abs(world.y - r.position.y) <= height / 2
+    );
+  });
+
+  if (resource) return { ...resource, targetType: "resource" };
+
   return null;
 };
 
-const canAttackTarget = (unit, target) => {
-  if (unit.group === target.group) return false;
+const canAttackTarget = (unit, target, relation) => {
+  // Ресурсы добывают, а рынок служит только для обмена.
+  if (["resource", "market"].includes(target.targetType)) return false;
+
+  if (unit.group === target.group || relation !== "enemy") return false;
 
   const targetMovementType =
     target.targetType === "unit"
@@ -40,6 +85,10 @@ const canAttackTarget = (unit, target) => {
         ? "water"
         : "land";
 
+  // Дальний бой: может атаковать цели любого типа движения
+  if (unit.attackRange && unit.attackRange > 50) return true;
+
+  // Ближний бой: только цели того же типа движения
   return unit.movementType === targetMovementType;
 };
 
@@ -78,16 +127,22 @@ export default {
     // Применение всех событий кадра к элементам карты
     applyEvents: ({ state, rootState, rootGetters, commit, dispatch }) => {
       state.queue.forEach((event) => {
+        if (isApplied(event.id)) return;
+
         if (
           rootState.game.isPaused &&
           [
             EVENT_TYPE.MOVE_UNITS,
             EVENT_TYPE.BUILD_BUILDING,
             EVENT_TYPE.SPAWN_UNIT,
+            EVENT_TYPE.GATHER_RESOURCE,
+            EVENT_TYPE.MARKET_TARGET,
           ].includes(event.type)
         ) {
           return;
         }
+
+        markApplied(event.id);
 
         if (event.type === EVENT_TYPE.SELECT_UNITS) {
           commit("game/SET_SELECTED", event.payload.unitIds, { root: true });
@@ -96,6 +151,20 @@ export default {
 
         if (event.type === EVENT_TYPE.SELECT_BUILDING) {
           commit("game/SET_SELECTED_BUILDING", event.payload.buildingId, {
+            root: true,
+          });
+          return;
+        }
+
+        if (event.type === EVENT_TYPE.SELECT_RESOURCE) {
+          commit("game/SET_SELECTED_RESOURCE", event.payload.resourceId, {
+            root: true,
+          });
+          return;
+        }
+
+        if (event.type === EVENT_TYPE.SELECT_MARKET) {
+          commit("game/SET_SELECTED_MARKET", event.payload.marketId, {
             root: true,
           });
           return;
@@ -123,6 +192,25 @@ export default {
           return;
         }
 
+        if (event.type === EVENT_TYPE.GATHER_RESOURCE) {
+          const { unitIds, resourceId } = event.payload;
+
+          commit(
+            "map/SET_GATHER_TARGET",
+            { unitIds, resourceId },
+            { root: true },
+          );
+
+          return;
+        }
+
+        if (event.type === EVENT_TYPE.MARKET_TARGET) {
+          const { unitIds, marketId } = event.payload;
+
+          commit("map/SET_MARKET_TARGET", { unitIds, marketId }, { root: true });
+          return;
+        }
+
         if (event.type === EVENT_TYPE.ZOOM_CAMERA) {
           commit("game/PUSH_ZOOM", event.payload, { root: true });
           return;
@@ -140,9 +228,22 @@ export default {
             height: height ?? definition.height,
           };
 
-          if (!rootGetters["map/canPlace"](world, orientedType)) return;
+          const ghost = rootGetters["map/getGhost"](world, orientedType, group);
 
-          const ghost = rootGetters["map/getGhost"](world, orientedType);
+          // Место занято или у группы не хватает материалов:
+          // ничего не строим и ничего не списываем
+          if (!ghost || !ghost.placeable || !ghost.affordable) return;
+
+          commit(
+            "map/SPEND_RESOURCES",
+            {
+              group,
+              // Цена с учётом восстановления: склад без складов у группы бесплатен
+              cost: rootGetters["map/getBuildCost"](group, type),
+              origin: { x: ghost.x, y: ghost.y },
+            },
+            { root: true },
+          );
 
           commit(
             "map/ADD_BUILDING",
@@ -156,10 +257,11 @@ export default {
             },
             { root: true },
           );
+          dispatch("map/updateFog", null, { root: true });
         }
 
         if (event.type === EVENT_TYPE.SPAWN_UNIT) {
-          dispatch("map/spawnUnit", event.payload.buildingId, { root: true });
+          dispatch("map/spawnUnit", event.payload, { root: true });
         }
       });
     },
@@ -170,9 +272,17 @@ export default {
     },
 
     // События ввода: клавиши камеры
-    keyDown: ({ commit }, key) => {
+    keyDown: ({ commit, dispatch }, key) => {
       if (key === "Escape") {
         commit("game/SET_BUILD_TYPE", null, { root: true });
+        return;
+      }
+      if (key === "F5") {
+        dispatch("save/saveGame", 0);
+        return;
+      }
+      if (key === "F9") {
+        dispatch("save/loadGame", 0);
         return;
       }
       commit("game/SET_KEY", { key, pressed: true }, { root: true });
@@ -241,13 +351,33 @@ export default {
       });
     },
 
-    // Собоытия спавна
-    spawnUnit: ({ rootState, dispatch }, buildingId) => {
+    // События ввода: клик ЛКМ по объекту с ресурсами — показываем остаток
+    clickResource: ({ dispatch }, resourceId) => {
+      dispatch("pushEvent", {
+        type: EVENT_TYPE.SELECT_RESOURCE,
+        payload: { resourceId },
+      });
+    },
+
+    // События ввода: клик ЛКМ по рынку — выделяем его рамкой
+    clickMarket: ({ dispatch }, marketId) => {
+      dispatch("pushEvent", {
+        type: EVENT_TYPE.SELECT_MARKET,
+        payload: { marketId },
+      });
+    },
+
+    // Событие спавна: тип юнита выбирается в панели казармы
+    spawnUnit: ({ rootState, dispatch }, payload) => {
       if (rootState.game.isPaused) return;
+
+      // Совместимость с прежним вызовом spawnUnit(buildingId)
+      const { buildingId, unitType } =
+        typeof payload === "string" ? { buildingId: payload } : (payload ?? {});
 
       dispatch("pushEvent", {
         type: EVENT_TYPE.SPAWN_UNIT,
-        payload: { buildingId },
+        payload: { buildingId, unitType },
       });
     },
 
@@ -278,7 +408,14 @@ export default {
         ? { ...type, width: type.height, height: type.width }
         : type;
 
-      if (!rootGetters["map/canPlace"](world, orientedType)) return;
+      const ghost = rootGetters["map/getGhost"](
+        world,
+        orientedType,
+        rootState.game.buildGroup,
+      );
+
+      // Место занято или не хватает материалов: событие не создаём
+      if (!ghost || !ghost.placeable || !ghost.affordable) return;
 
       dispatch("pushEvent", {
         type: EVENT_TYPE.BUILD_BUILDING,
@@ -313,13 +450,57 @@ export default {
         target,
         rootState.map.units,
         rootState.map.buildings,
+        rootState.map.resources,
+        rootState.map.markets,
       );
+
+      if (targetObject?.targetType === "market") {
+        const visitors = rootState.map.units.filter(
+          (unit) =>
+            unitIds.includes(unit.id) &&
+            unit.group === rootState.game.buildGroup,
+        );
+
+        if (visitors.length > 0) {
+          dispatch("pushEvent", {
+            type: EVENT_TYPE.MARKET_TARGET,
+            payload: {
+              unitIds: visitors.map((unit) => unit.id),
+              marketId: targetObject.id,
+            },
+          });
+        }
+
+        return;
+      }
+
+      // ПКМ по объекту с ресурсами: рабочие из выделения начинают добычу
+      if (targetObject && targetObject.targetType === "resource") {
+        const gatherers = rootState.map.units.filter(
+          (unit) => unitIds.includes(unit.id) && unit.gatherer,
+        );
+
+        if (gatherers.length > 0) {
+          dispatch("pushEvent", {
+            type: EVENT_TYPE.GATHER_RESOURCE,
+            payload: {
+              unitIds: gatherers.map((unit) => unit.id),
+              resourceId: targetObject.id,
+            },
+          });
+          return;
+        }
+      }
 
       if (targetObject) {
         const compatibleUnits = rootState.map.units.filter(
           (unit) =>
             unitIds.includes(unit.id) &&
-            canAttackTarget(unit, targetObject),
+            canAttackTarget(
+              unit,
+              targetObject,
+              rootGetters["map/getRelation"](unit.group, targetObject.group),
+            ),
         );
 
         if (compatibleUnits.length > 0) {
